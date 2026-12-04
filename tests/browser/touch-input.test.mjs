@@ -65,6 +65,37 @@ test('focused Portal keeps native Enter activation without changing game shortcu
   });
 });
 
+test('only Seattle and flight interpret number keys as camera actions, never as vehicle input', () => {
+  withTouch((input, _buttons, _pad, _thumb, { actions }) => {
+    const key = (code, options, target) => {
+      const event = Object.assign(new Event('keydown', { cancelable: true }), { code, ...options });
+      if (target) Object.defineProperty(event, 'target', { value: target });
+      return window.dispatchEvent(event);
+    };
+    assert.equal(key('Digit4'), true, 'Other drives do not capture number shortcuts.');
+    assert.deepEqual(actions, []);
+    input.setMode('seattle-drive');
+    const editor = Object.assign(new TouchElement(), { closest: () => true });
+    assert.equal(key('Digit4', {}, editor), true, 'A focused GPS select keeps normal keyboard behavior.');
+    assert.equal(key('Digit4', { ctrlKey: true }), true, 'Browser shortcuts are not captured.');
+    for (const code of ['Digit4', 'Numpad6', 'Digit2', 'Numpad7', 'Digit5', 'Numpad8'])
+      assert.equal(key(code), false);
+    key('Numpad8', { repeat: true });
+    assert.deepEqual(actions, ['left', 'right', 'rear', 'forward-left', 'forward', 'forward']
+      .map(view => ['seattle-view', view]));
+    assert.deepEqual(input.sample(), { steer: 0, throttle: 0, brake: 0, boost: false });
+
+    input.setMode('flight', .4);
+    assert.equal(key('Numpad6'), false);
+    assert.deepEqual(actions.at(-1), ['flight-view', 'right']);
+    const flight = input.sample(.25);
+    assert.equal(flight.manualIntent, false);
+    assert.equal(flight.throttle, .4);
+    input.setMode('racing');
+    assert.equal(key('Digit4'), true, 'Leaving Seattle and flight releases the shortcuts.');
+  });
+});
+
 test('only training captures scan keys and right-stick clicks, once per press', () => {
   withTouch((input, _buttons, _pad, _thumb, { actions, setGamepad }) => {
     const key = properties => window.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }),

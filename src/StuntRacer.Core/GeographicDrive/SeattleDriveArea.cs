@@ -17,9 +17,11 @@ public sealed record DriveBounds(double MinX, double MinZ, double MaxX, double M
 public sealed record DriveTile(int Level, int X, int Z);
 public sealed record DriveDestination(string Id, string Name, string Approach, DrivePoint Point);
 public sealed record DrivePlan(int Revision, IReadOnlyList<DrivePoint> Points, double Length);
+public sealed record DriveBuildingCollision(long BuildingId, long Tick, double Speed);
 public sealed record DriveActivity(
     string Status, string Message, bool Autopilot, string? DestinationId, int PlanRevision,
-    double? Remaining, double DrivenDistance, DrivePoint? Waypoint, bool TerrainWaiting, string CruiseSpeed);
+    double? Remaining, double DrivenDistance, DrivePoint? Waypoint, bool TerrainWaiting, string CruiseSpeed,
+    int BuildingCount, DriveBuildingCollision? Collision);
 
 public static class SeattleDriveArea
 {

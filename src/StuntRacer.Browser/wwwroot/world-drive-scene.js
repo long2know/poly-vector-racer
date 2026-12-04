@@ -1,13 +1,44 @@
 import { RaceScene } from './scene.js';
 import { SeattleCamera } from './world-drive-camera.js';
 import { SeattleWalkers } from './world-drive-walkers.js';
-import { WorldScenery } from './world-flight-scene.js';
-import { WorldTerrain } from './world-terrain.js';
+import { prepareWorldBuildings, WorldScenery, worldBuildingAnchor } from './world-flight-scene.js';
+import { fetchWorldJson, terrainTileSpan, WorldTerrain } from './world-terrain.js';
 
-const driveRoads = new WeakMap();
+const driveAssets = new WeakMap();
 
 export function seattleRegion(catalog) {
   return catalog?.regions.find(region => region.id === 'conus' && region.roads?.id === 'seattle') ?? null;
+}
+
+async function loadBuildingData(terrain, city, signal) {
+  try {
+    const data = await fetchWorldJson(new URL(`${city.id}-buildings.json`, terrain.catalog.tilesUrl), 4 * 1024 * 1024, signal);
+    if (data?.license !== 'ODbL-1.0' || !Array.isArray(data.buildings) || data.buildings.length !== city.featureCount)
+      throw new Error('The building footprints do not match the terrain catalog.');
+    return data;
+  } catch (error) {
+    throw new Error(`Seattle building data is unavailable or invalid: ${error.message}`, { cause: error });
+  }
+}
+
+async function prepareBuildingAssets(terrain, city, data, signal) {
+  try {
+    const level = 8, span = terrainTileSpan(level);
+    const missing = new Map();
+    for (const row of data.buildings) {
+      const [x, z] = worldBuildingAnchor(row);
+      if (Math.abs(x) > 40000 || Math.abs(z) > 40000) throw new Error('A building is outside Seattle terrain coordinates.');
+      if (terrain.at(x, z)) continue;
+      const col = Math.floor(x / span), line = Math.floor(z / span);
+      missing.set(`${col}/${line}`, [col, line]);
+      if (missing.size > 32) throw new Error('Too many additional building elevation tiles are required.');
+    }
+    const tiles = await Promise.all([...missing.values()].map(([x, z]) => terrain.fetchTile(level, x, z, signal)));
+    const prepared = prepareWorldBuildings(city, data.buildings, terrain);
+    return { tiles, prepared };
+  } catch (error) {
+    throw new Error(`Seattle building geometry is unavailable or invalid: ${error.message}`, { cause: error });
+  }
 }
 
 export async function loadSeattleDrive(api, catalog) {
@@ -16,15 +47,18 @@ export async function loadSeattleDrive(api, catalog) {
   const area = JSON.parse(api.SeattleDriveAreaInfo());
   const terrain = new WorldTerrain(catalog, region, { add() {}, remove() {} });
   const controller = new AbortController();
+  const city = region.cities?.find(city => city.id === 'seattle');
   try {
-    const [roads, tiles] = await Promise.all([
+    const [roads, tiles, buildings] = await Promise.all([
       terrain.loadRoads(),
       Promise.all(area.tiles.map(({ level, x, z }) => terrain.fetchTile(level, x, z, controller.signal))),
+      city ? loadBuildingData(terrain, city, controller.signal) : null,
     ]);
     if (!roads) throw new Error('Seattle road data is not available.');
-    const seed = tiles.map(tile => btoa(String.fromCharCode(...new Uint8Array(tile.buffer)))).join(';');
-    const definition = JSON.parse(api.SelectSeattleDrive(JSON.stringify(roads), seed));
-    driveRoads.set(terrain, roads.roads);
+    const assets = buildings ? await prepareBuildingAssets(terrain, city, buildings, controller.signal) : null;
+    const seed = tiles.concat(assets?.tiles ?? []).map(tile => btoa(String.fromCharCode(...new Uint8Array(tile.buffer)))).join(';');
+    const definition = JSON.parse(api.SelectSeattleDrive(JSON.stringify(roads), seed, buildings ? JSON.stringify(buildings) : null));
+    driveAssets.set(terrain, { roads: roads.roads, buildings: assets?.prepared ?? null });
     return { ...definition, terrain };
   } catch (error) {
     controller.abort();
@@ -39,9 +73,11 @@ export class WorldDriveScene extends RaceScene {
     super(graphics, { name: world.name, length: 0, points: [] }, { land: empty, props: empty, road: empty });
     this.world = world;
     this.terrain = terrain;
-    this.scenery = new WorldScenery(graphics, terrain);
+    const assets = driveAssets.get(terrain);
+    this.scenery = new WorldScenery(graphics, terrain, [], assets?.buildings);
     this.seattleCamera = new SeattleCamera(terrain, world.bounds);
-    this.walkers = new SeattleWalkers(graphics, world, terrain, driveRoads.get(terrain) ?? []);
+    this.walkers = new SeattleWalkers(graphics, world, terrain, assets?.roads ?? []);
+    driveAssets.delete(terrain);
   }
 
   update(state, dt, mode, compatibility) {
