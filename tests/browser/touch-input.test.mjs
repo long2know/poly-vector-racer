@@ -49,6 +49,22 @@ function pointer(element, type, id, x = 80, y = 200) {
     { pointerId: id, clientX: x, clientY: y }));
 }
 
+test('focused Portal keeps native Enter activation without changing game shortcuts', () => {
+  withTouch((_input, _buttons, _pad, _thumb, { actions }) => {
+    const portal = new TouchElement();
+    portal.closest = selector => selector === '.toolbar a[href]' ? portal : null;
+    const key = (code, target) => {
+      const event = Object.assign(new Event('keydown', { cancelable: true }), { code });
+      if (target) Object.defineProperty(event, 'target', { value: target });
+      return window.dispatchEvent(event);
+    };
+    assert.equal(key('Enter', portal), true, 'the game must not cancel native link activation');
+    assert.equal(key('Escape', portal), false, 'Escape still pauses the game');
+    assert.equal(key('Enter'), false, 'Enter still starts the game outside the link');
+    assert.deepEqual(actions, [['pause'], ['start']]);
+  });
+});
+
 test('only training captures scan keys and right-stick clicks, once per press', () => {
   withTouch((input, _buttons, _pad, _thumb, { actions, setGamepad }) => {
     const key = properties => window.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }),

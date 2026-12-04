@@ -67,8 +67,9 @@ body[data-phase="loading"] .vignette, body[data-phase="ready"] .vignette { backg
 .topline { color: #b7c1b6; font-size: 9px; font-weight: 400; letter-spacing: 2px; margin-left: auto; margin-right: auto; }
 .topline strong { color: #f0f1e7; font-weight: 600; }
 .toolbar { display: flex; gap: 6px; align-items: center; }
-.toolbar button, .dialog-top button { border: 1px solid #d6dfd83d; background: #15242488; height: 34px; min-width: 34px; padding: 0 11px; font-size: 9px; font-weight: 700; letter-spacing: 1px; border-radius: 2px; }
-.toolbar button:hover, .dialog-top button:hover { border-color: #e2e7d5; background: #263d39cc; }
+.toolbar :is(button, a), .dialog-top button { border: 1px solid #d6dfd83d; background: #15242488; height: 34px; min-width: 34px; padding: 0 11px; font-size: 9px; font-weight: 700; letter-spacing: 1px; border-radius: 2px; }
+.toolbar :is(button, a):hover, .dialog-top button:hover { border-color: #e2e7d5; background: #263d39cc; }
+.toolbar a { display: inline-flex; align-items: center; justify-content: center; color: inherit; text-decoration: none; }
 .toolbar button span { color: #a0aca4; border: 1px solid #a0aca44d; font-size: 8px; padding: 1px 3px; margin-left: 10px; }
 .toolbar button svg { width: 16px; height: 16px; vertical-align: middle; }
 .toolbar button.recording { color: #ff947a; border-color: #ff6335; animation: pulse 1.2s ease-in-out infinite; }
@@ -243,7 +244,7 @@ body[data-phase="racing"] .footer, body[data-phase="countdown"] .footer { opacit
   .brand b { font-size: 15px; }
   .brand svg { width: 28px; height: 26px; }
   .toolbar { gap: 4px; }
-  .toolbar button { font-size: 7px; min-width: 27px; height: 30px; padding: 0 7px; }
+  .toolbar :is(button, a) { font-size: 7px; min-width: 27px; height: 30px; padding: 0 7px; }
   .toolbar button span, #capture-button { display: none; }
   .menu { left: 7%; bottom: 10%; width: 85%; }
   .experience-picker { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 10px; }
@@ -332,10 +333,11 @@ body[data-touch="on"] .toast { bottom: 166px; pointer-events: none; }
   body[data-touch="on"] .brand { gap: 5px; font-size: 7px; }
   body[data-touch="on"] .brand b { font-size: 12px; letter-spacing: 2px; }
   body[data-touch="on"] .brand svg { width: 24px; }
-  body[data-touch="on"] .toolbar button { min-width: 40px; min-height: 40px; }
+  body[data-touch="on"] .toolbar :is(button, a) { min-width: 40px; min-height: 40px; }
   body[data-touch="on"] .telemetry, body[data-touch="on"] .speedometer { bottom: 150px; }
 }
 @media (max-width: 360px) {
+  body[data-touch="on"] .toolbar :is(button, a) { min-width: 32px; }
   .touch-steer-group, #touch-steering { width: 112px; }
   #touch-steering-thumb { left: 34px; }
   .touch-pedal-group { width: 150px; }
@@ -514,8 +516,10 @@ body[data-vehicle="flight"][data-camera="cockpit"]:not([data-flight-view="forwar
   position: static; justify-content: center; gap: 9px; margin-bottom: 4px;
 }
 @media (max-width: 420px) {
+  .topbar, body[data-touch="on"] .topbar { gap: 4px; padding-inline: 8px; }
+  .toolbar { gap: 3px; }
+  .toolbar :is(button, a) { padding-inline: 2px; letter-spacing: .5px; }
   body[data-vehicle="flight"] .brand > span { display: none; }
-  body[data-vehicle="flight"] .toolbar { gap: 3px; }
   body:is([data-world-flight="on"], [data-world-atlas="on"])[data-touch="on"] #flight-view-reset {
     font-size: 0; width: 44px; padding: 0;
   }

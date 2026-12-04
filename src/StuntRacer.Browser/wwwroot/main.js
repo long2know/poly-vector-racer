@@ -1399,6 +1399,14 @@ async function selectGameMode(mode, departure, aircraftId = selectedAircraft) {
   } finally { setTrackBusy(false); }
 }
 
+function isPortalDestination(value) {
+  if (typeof value !== 'string' || /[\\\p{Cc}\p{White_Space}]|%(?![0-9a-f]{2})/iu.test(value)) return false;
+  if (value.startsWith('/')) return !value.startsWith('//');
+  if (!/^https?:\/\/[^/?#@]+(?:[/?#]|$)/i.test(value)) return false;
+  try { return Boolean(new URL(value).hostname); }
+  catch { return false; }
+}
+
 async function configureSourceAvailability() {
   const response = await fetch(new URL('./runtime-config.json', import.meta.url), { cache: 'no-store' });
   if (response.status === 404) {
@@ -1407,6 +1415,9 @@ async function configureSourceAvailability() {
   }
   if (!response.ok) throw new Error(`Reference-package configuration failed (HTTP ${response.status}).`);
   const configuration = await response.json();
+  if (isPortalDestination(configuration.homeUrl)) $('portal-link').href = configuration.homeUrl;
+  else if (configuration.homeUrl !== undefined)
+    console.warn('Invalid homeUrl in runtime configuration; the Portal link will use /.');
   if (typeof configuration.sourcePackageAvailable !== 'boolean' ||
       configuration.sourcePackageAvailable && typeof configuration.sourcePackageUrl !== 'string')
     throw new Error('The reference-package configuration is invalid.');

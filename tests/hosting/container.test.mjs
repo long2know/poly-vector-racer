@@ -14,9 +14,10 @@ test('non-root container can read every published file and serve its actual WASM
   const unreadable = docker(['run', '--rm', '--entrypoint', 'find', image,
     '/app', '-type', 'f', '!', '-readable', '-print']);
   assert.ok(!unreadable, `Published files are unreadable by the runtime user:\n${unreadable.split('\n').slice(0, 8).join('\n')}`);
+  const homeUrl = '/dashboard?tab=games#recent';
   const id = docker(['run', '--detach', '--read-only', '--tmpfs', '/tmp',
     '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
-    '--publish', '127.0.0.1::8080', '--env', 'BASE_URL=/poly-vector-racer', image]);
+    '--publish', '127.0.0.1::8080', '--env', 'BASE_URL=/poly-vector-racer', '--env', `HOME_URL=${homeUrl}`, image]);
   try {
     const binding = docker(['port', id, '8080/tcp']).match(/^127\.0\.0\.1:(\d+)$/);
     assert.ok(binding, 'the test container must bind only a dynamic loopback port');
@@ -34,6 +35,9 @@ test('non-root container can read every published file and serve its actual WASM
     const index = await fetch(`${root}/poly-vector-racer/`);
     assert.equal(index.status, 200);
     assert.match(await index.text(), /<title>Poly Vector Racer<\/title>/);
+    const config = await fetch(`${root}/poly-vector-racer/runtime-config.json`);
+    assert.equal(config.headers.get('cache-control'), 'no-store');
+    assert.equal((await config.json()).homeUrl, homeUrl);
     const bootFiles = docker(['exec', id, 'find', '/app/wwwroot/_framework',
       '-maxdepth', '1', '-type', 'f', '-name', 'dotnet.boot.*'])
       .split('\n').filter(path => /\.(js|json)$/.test(path));

@@ -51,6 +51,12 @@ if (mount.Length > 0 && (!mount.StartsWith('/') || mount.Split('/').Skip(1)
 {
     throw new ArgumentException("BASE_URL must be an absolute URL path such as /stunt-car-racer.");
 }
+var homeUrl = Environment.GetEnvironmentVariable("HOME_URL") ?? "/";
+if (!IsValidHomeUrl(homeUrl))
+{
+    app.Logger.LogWarning("Invalid HOME_URL; the Portal link will use /.");
+    homeUrl = "/";
+}
 
 app.UseResponseCompression();
 app.Use(async (context, next) =>
@@ -97,6 +103,7 @@ app.MapGet("/runtime-config.json", (HttpContext context) =>
     context.Response.Headers.CacheControl = "no-store";
     return Results.Json(new
     {
+        homeUrl,
         sourcePackageAvailable = trackCatalog.DefaultId is not null,
         sourcePackageUrl = trackCatalog.DefaultId is null ? null :
             $"./source-package.json?id={Uri.EscapeDataString(trackCatalog.DefaultId)}",
@@ -163,6 +170,22 @@ app.MapGet("/world-atlas/{revision}/features/{pack}/{level}/{x}/{z}.json",
     (HttpContext context, string revision, string pack, string level, string x, string z) =>
         AtlasAsset(context, worldAtlas?.Features(revision, pack, level, x, z), "application/json"));
 app.Run();
+
+static bool IsValidHomeUrl(string value)
+{
+    if (value.Any(c => c == '\\' || char.IsControl(c) || char.IsWhiteSpace(c))) return false;
+    if (value.StartsWith('/'))
+    {
+        // Validate the path, query and fragment as HTTP, without changing the configured destination.
+        return !value.StartsWith("//", StringComparison.Ordinal) &&
+            Uri.IsWellFormedUriString("https://portal.invalid" + value, UriKind.Absolute);
+    }
+    if (!value.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+        !value.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) return false;
+
+    var authority = value[(value.IndexOf(':') + 3)..].Split(['/', '?', '#'], 2)[0];
+    return authority.Length > 0 && !authority.Contains('@') && Uri.IsWellFormedUriString(value, UriKind.Absolute);
+}
 
 static IResult AtlasAsset(HttpContext context, byte[]? data, string contentType)
 {
