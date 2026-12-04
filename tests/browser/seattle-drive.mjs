@@ -31,13 +31,21 @@ export async function verifySeattleDrive({
   const dragLook = async (touch, whileHeld) => {
     await driveUntil(`${state}.phase === 'racing'`, 8000);
     const before = await evaluate(lookPose);
-    const start = await evaluate(`(() => {
+    const { start, phone } = await evaluate(`(() => {
       const canvas = document.querySelector('#game'), r = canvas.getBoundingClientRect();
       canvas.addEventListener('pointerdown', event => { window.__seattleLookPointer = event.pointerId; }, { once: true });
-      return { x: Math.round(r.left + .61 * r.width), y: Math.round(r.top + .43 * r.height) };
+      const trace = window.__seattleLookTrace = { controller: new AbortController(), events: [] };
+      for (const type of ['pointerdown', 'gotpointercapture', 'pointermove', 'pointerup', 'pointercancel', 'lostpointercapture']) {
+        window.addEventListener(type, event => {
+          trace.events.push({ type, id: event.pointerId, target: event.target.id, buttons: event.buttons,
+            pointerType: event.pointerType, captured: canvas.hasPointerCapture(event.pointerId),
+            orbiting: canvas.classList.contains('orbiting'), trusted: event.isTrusted });
+        }, { signal: trace.controller.signal });
+      }
+      return { start: { x: Math.round(r.left + .61 * r.width), y: Math.round(r.top + .43 * r.height) }, phone: r.width === 360 };
     })()`);
     assert.equal(await evaluate(`document.elementFromPoint(${start.x}, ${start.y})?.id`), 'game');
-    const dx = touch ? 90 : 185, dy = touch ? 66 : 48;
+    const dx = phone ? 90 : 185, dy = phone ? 66 : 48;
     const end = { x: start.x + dx, y: start.y - dy };
     const mouse = (type, point, button, buttons) =>
       mouseEvent({ type, ...point, button, buttons, pointerType: 'mouse', clickCount: button === 'left' ? 1 : 0 });
@@ -46,21 +54,40 @@ export async function verifySeattleDrive({
       await mouse('mouseMoved', start, 'none', 0);
       await mouse('mousePressed', start, 'left', 1);
     }
+    let orbited, pointerTrace;
     try {
       await waitFor(`${captured} && ${orbiting}`, 3000);
       if (touch) await touchEvent('touchMove', [{ ...end, id: 41 }]);
       else await mouse('mouseMoved', end, 'none', 1);
-      const orbited = await look(`${captured} && view.camera.clear &&
+      // CDP mouseMoved clears pending DOM capture without lostpointercapture; touch retains it through the move.
+      orbited = await look(`${orbiting} && ${touch ? `${captured} && ` : ''}view.camera.clear &&
         Math.cos(view.requested - ${Math.PI - dx * .007}) > .999 &&
         Math.cos(view.boom - ${before.boom}) < .96`);
       await whileHeld?.();
-      return orbited;
+    } catch (error) {
+      const held = await evaluate(`({ captured: ${captured}, orbiting: ${orbiting}, look: ${lookPose},
+        state: ${state}.phase, events: window.__seattleLookTrace.events })`);
+      throw new Error(`Seattle ${touch ? 'touch' : 'mouse'} hold failed before release: ${JSON.stringify(held)}`, { cause: error });
     } finally {
       if (touch) await touchEvent('touchEnd', []);
       else await mouse('mouseReleased', end, 'left', 0);
       await waitFor(`!(${captured}) && !(${orbiting})`, 3000);
-      await evaluate('delete window.__seattleLookPointer');
+      pointerTrace = await evaluate(`(() => {
+        const { controller, events } = window.__seattleLookTrace;
+        controller.abort();
+        delete window.__seattleLookTrace; delete window.__seattleLookPointer;
+        return events;
+      })()`);
     }
+    const down = pointerTrace.find(event => event.type === 'pointerdown' && event.target === 'game');
+    assert.ok(down?.trusted && down.captured && down.pointerType === (touch ? 'touch' : 'mouse'),
+      'A trusted press starts live pointer capture on the canvas.');
+    assert.ok(pointerTrace.some(event => event.type === 'pointermove' && event.id === down.id &&
+      event.target === 'game' && event.trusted && (event.buttons & 1) && event.orbiting && (!touch || event.captured)),
+    'A trusted held move reaches the canvas with the orbit still active.');
+    assert.ok(pointerTrace.some(event => event.type === 'pointerup' && event.id === down.id &&
+      event.trusted && !event.orbiting && !event.captured), 'Releasing the pointer leaves no capture or orbit gesture.');
+    return { ...orbited, pointerTrace };
   };
   const verifyCarView = async (mode, overlaySelectors = []) => {
     await waitFor(`${camera}?.mode === '${mode}' && Boolean(window.__renderedViewProjection)`);
@@ -321,7 +348,7 @@ export async function verifySeattleDrive({
     ${pedestrians}.poses.some(pose => pose.yielding > .05)`, 16000);
   verifyClearWalkers(await walkers());
   const moving = await observe();
-  const movingOrbit = await dragLook(false, async () => {
+  const movingOrbit = await dragLook(true, async () => {
     await waitFor(`${state}.drive.autopilot && ${state}.tick > ${moving.tick} && ${state}.player.speed > 2`, 8000);
     await tap('KeyP');
     await waitFor(`${state}.phase === 'paused' && !(${captured}) && !(${orbiting})`);
