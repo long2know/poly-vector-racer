@@ -1764,7 +1764,10 @@ try {
   if (!focus || focus === 'world-flight-settings') await verifyWorldFlightSettings();
   if (geographicSpeedFocus) await verifyWorldFlightSpeed();
   if (!focus || seattleFocus) evidence.seattleDrive = await verifySeattleDrive({
-    focus, evaluate, waitFor, click, select, key, observe, driveUntil, screenshot, virtualPad, setPhone: setFlightPhone,
+    focus, evaluate, waitFor, click, select, key, tap, observe, driveUntil, screenshot, virtualPad,
+    setPhone: setFlightPhone, touchTap, verifyTouchTargets,
+    mouseEvent: params => cdp.call('Input.dispatchMouseEvent', params),
+    touchEvent: (type, touchPoints) => cdp.call('Input.dispatchTouchEvent', { type, touchPoints }),
   });
   evidence.final = await evaluate('stuntRacer.diagnostics()');
   assert.deepEqual(failedRequests, [], 'all WASM and local assets must load at the actual base path');

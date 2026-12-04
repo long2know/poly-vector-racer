@@ -201,6 +201,13 @@
       <button id="pause-button" class="pause-button" type="button" aria-label="Pause race">II</button>
     </section>
 
+    <div id="seattle-view-controls" role="group" aria-label="Seattle camera controls" hidden>
+      <button id="seattle-look-left" type="button" data-view="left" aria-label="Look left" aria-keyshortcuts="4" title="Look left (4)">&#8592;</button>
+      <button id="seattle-view-reset" type="button" data-view="forward" aria-label="Center view" aria-keyshortcuts="5 8" title="Center view (5 or 8)">CENTER</button>
+      <button id="seattle-look-rear" type="button" data-view="rear" aria-label="Look aft" aria-keyshortcuts="2" title="Look aft (2)">AFT</button>
+      <button id="seattle-look-right" type="button" data-view="right" aria-label="Look right" aria-keyshortcuts="6" title="Look right (6)">&#8594;</button>
+    </div>
+
     <div id="flight-view-controls" class="flight-only" role="group" aria-label="Flight views and tools" hidden>
       <button id="flight-look-left" type="button" class="touch-glance" data-view="left" aria-label="Look left" title="Look left (4)">&#8592;</button>
       <button id="flight-view-reset" type="button" data-view="forward" aria-keyshortcuts="5" title="Center the flight view (5 or 8)">CENTER VIEW</button>
@@ -317,6 +324,13 @@
       <p>Drive through foam cubes to score. Follow the painted lanes and steer onto either branch to reach the goal
         before time is up. Use <kbd>W</kbd> to drive and <kbd>A</kbd>/<kbd>D</kbd> to steer, or use the touch pedals or a controller.
         Pause freezes the clock; Garage or Restart gives you a fresh set of cubes.</p>
+    </div>
+    <div class="seattle-drive-only activity-brief">
+      <h3>SEATTLE CAMERA</h3>
+      <p>Drag the scene with a mouse or finger to orbit in chase view. Press <kbd>C</kbd> to switch chase or cockpit.
+        In either view, use the glance buttons or the number row or keypad: <kbd>4</kbd> / <kbd>6</kbd> look left or right,
+        <kbd>2</kbd> looks aft, and <kbd>1</kbd> / <kbd>3</kbd> / <kbd>7</kbd> / <kbd>9</kbd> give diagonal views.
+        Press <kbd>5</kbd> or <kbd>8</kbd>, or choose Center, to reset. Looking around does not steer or disengage Autopilot.</p>
     </div>
     <div class="control-columns racing-only">
       <div><h3>KEYBOARD</h3><dl><dt>Accelerate / brake</dt><dd><kbd>W / S</kbd> or <kbd>&uarr; / &darr;</kbd></dd><dt>Steer</dt><dd><kbd>A / D</kbd> or <kbd>&larr; / &rarr;</kbd></dd><dt>Turbo</dt><dd><kbd>SPACE</kbd> or <kbd>SHIFT</kbd></dd><dt>Recover / pause</dt><dd><kbd>R</kbd> / <kbd>P</kbd></dd><dt>Camera / sound</dt><dd><kbd>C</kbd> / <kbd>M</kbd></dd><dt>Fullscreen / stats</dt><dd><kbd>F</kbd> / <kbd>F3</kbd></dd></dl></div>

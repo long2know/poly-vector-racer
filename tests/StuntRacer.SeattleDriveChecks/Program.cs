@@ -13,8 +13,11 @@ if (args.Length != 1)
 using var package = ZipFile.OpenRead(args[0]);
 using var reader = new StreamReader(package.GetEntry("seattle-roads.json")!.Open());
 var roads = reader.ReadToEnd();
+using var buildingReader = new StreamReader(package.GetEntry("seattle-buildings.json")!.Open());
+var buildings = buildingReader.ReadToEnd();
 var elevation = new WorldFlightElevation();
-foreach (var tile in SeattleDriveArea.Tiles)
+// The released footprint anchors reach five detailed tiles east of the drive area seeds.
+foreach (var tile in SeattleDriveArea.Tiles.Concat(Enumerable.Range(6, 5).Select(z => new DriveTile(8, 1, z))))
 {
     using var entry = package.GetEntry($"tiles/conus/{tile.Level}/{tile.X}/{tile.Z}.bin")!.Open();
     var data = new byte[WorldFlightElevation.TileLength];
@@ -22,7 +25,7 @@ foreach (var tile in SeattleDriveArea.Tiles)
     elevation.AddTile(tile.Level, tile.X, tile.Z, data);
 }
 bool terrainAvailable = true;
-SeattleDrivingSession Make() => new(roads, (x, z) => terrainAvailable ? elevation.Sample(x, z) : null);
+SeattleDrivingSession Make() => new(roads, (x, z) => terrainAvailable ? elevation.Sample(x, z) : null, buildings);
 
 var game = Make();
 Check(game.Destinations.Count >= 3, "The real ZIP supports at least three stops.");
@@ -30,6 +33,8 @@ Check(game.MapStreets.Count() > 3500, "Connected streets must come from the real
 Check(game.Activity.CruiseSpeed == "normal", "New drives must keep the established normal Autopilot cruise.");
 Expect<ArgumentException>(() => game.Command("autopilot-speed:invalid"));
 SeattleGroundChecks.CheckSpawn(package, game, elevation);
+SeattleBuildingChecks.RunReal(Make, buildings);
+SeattleBuildingChecks.RunSynthetic(roads);
 using var streetData = JsonDocument.Parse(roads);
 var edges = new HashSet<(DrivePoint, DrivePoint)>();
 foreach (var row in streetData.RootElement.GetProperty("roads").EnumerateArray())
@@ -52,6 +57,7 @@ foreach (var edge in game.MapStreets)
 }
 Console.WriteLine($"Real ZIP: {game.MapStreets.Count()} connected surface links, {game.Destinations.Count} destinations.");
 Expect<InvalidDataException>(() => _ = new SeattleDrivingSession("""{"roads":[]}""", elevation.Sample));
+Expect<InvalidDataException>(() => _ = new SeattleDrivingSession(roads, elevation.Sample, """{"buildings":[]}"""));
 terrainAvailable = false;
 Expect<InvalidDataException>(() => _ = Make());
 terrainAvailable = true;
@@ -190,7 +196,7 @@ DrivePoint Arrive(SeattleDrivingSession session, string id, bool checkPause = fa
     Console.WriteLine($"{id} ({session.Activity.CruiseSpeed}): {session.Activity.Status} in {finish.Time - start:F2}s, " +
         $"plan {plan.Length:F1} m, drove {driven:F1} m, " +
         $"speed {finish.Player.Speed:F2}/{maxSpeed:F1} m/s, turn {minTurnSpeed:F1} m/s, height {minY:F1}–{maxY:F1} m; " +
-        $"pos {end}, remaining {session.Activity.Remaining:F1} m.");
+        $"pos {end}, remaining {session.Activity.Remaining:F1} m; contact {session.Activity.Collision}.");
     Check(session.Activity.Status == "arrived", $"{id}: {session.Activity.Message}");
     Check(driven > plan.Length * .8 && driven < plan.Length * 1.15 && Distance(end, plan.Points[^1]) < 2.4,
         $"{id}: actually travel the mapped route and reach its street stop.");

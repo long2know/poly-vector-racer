@@ -1,6 +1,9 @@
 import { add, clamp, cross, lerp3, normalize, pose, scale, sub, transform } from './engine/math.js';
 
 const bucketSize = 64, wallClearance = .4, eyeClearance = 1.1;
+const viewSteps = { forward: 0, 'forward-left': -1, 'forward-right': 1, left: -2, right: 2,
+  'rear-left': -3, 'rear-right': 3, rear: 4 };
+const maxElevation = Math.PI / 3;
 const key = (x, z) => `${x}/${z}`;
 const bucket = n => Math.floor(n / bucketSize);
 
@@ -75,6 +78,9 @@ function aim(focus, eye, fov, aspect, x, y) {
 }
 
 export class SeattleCamera {
+  viewYaw = 0;
+  viewPitch = 0;
+
   constructor(terrain, bounds) {
     this.terrain = terrain;
     this.bounds = bounds;
@@ -83,6 +89,22 @@ export class SeattleCamera {
   reset() {
     this.offset = null;
     this.mode = null;
+    this.setView('forward');
+  }
+
+  setView(view) {
+    if (!Object.hasOwn(viewSteps, view)) throw new Error(`Unknown Seattle camera view: ${view}`);
+    const yaw = viewSteps[view] * Math.PI / 4;
+    if (this.viewYaw !== yaw || this.viewPitch) this.offset = null;
+    this.viewYaw = yaw;
+    this.viewPitch = 0;
+  }
+
+  orbitView(dx, dy) {
+    const yaw = this.viewYaw + dx * .007;
+    this.viewYaw = Math.atan2(Math.sin(yaw), Math.cos(yaw));
+    this.viewPitch = clamp(this.viewPitch - dy * .007, -.33, .65);
+    this.offset = null;
   }
 
   ground(x, z) {
@@ -101,15 +123,22 @@ export class SeattleCamera {
 
   update(camera, player, dt, mode, ready, orbit, canvas, volumes) {
     const active = ready ? 'orbit' : mode;
-    if (this.mode !== active) this.reset();
+    if (this.mode !== active) this.offset = null;
     this.mode = active;
-    if (active === 'cockpit')
+    const { x, y, z, yaw, pitch, roll } = player;
+    if (active === 'cockpit') {
+      if (this.viewYaw) {
+        const rotation = pose([0, 0, 0], yaw, pitch, roll);
+        const distance = Math.hypot(...sub(camera.target, camera.eye));
+        camera.target = add(camera.eye, transform(rotation,
+          [Math.sin(this.viewYaw) * distance, 0, Math.cos(this.viewYaw) * distance]));
+      }
       return { mode: active, eye: camera.eye, target: camera.target, up: camera.up, fov: camera.fov, corrected: false };
+    }
     if (volumes !== this.volumes || !this.grid) {
       this.volumes = volumes;
       this.grid = indexBuildings(volumes, this.bounds);
     }
-    const { x, y, z, yaw, pitch, roll } = player;
     const width = canvas.clientWidth || canvas.width, height = canvas.clientHeight || canvas.height;
     const aspect = width / height || 1, portrait = width <= 700 && aspect < .85;
     const focus = [x, y + .28, z];
@@ -129,6 +158,15 @@ export class SeattleCamera {
     } else if (portrait) {
       requested = [requested[0], Math.max(requested[1], y + 4.2), requested[2]];
       camera.fov += 6 * Math.PI / 180;
+    }
+    if (!ready && (this.viewYaw || this.viewPitch)) {
+      // Reuse the chase boom, but orbit the car's current heading rather than the lagging chase eye.
+      const boom = sub(requested, focus);
+      const elevation = clamp(Math.atan2(boom[1], Math.hypot(boom[0], boom[2])) + this.viewPitch, .08, maxElevation);
+      const distance = Math.hypot(...boom), flat = distance * Math.cos(elevation);
+      const heading = yaw - this.viewYaw;
+      requested = [x - Math.sin(heading) * flat, focus[1] + distance * Math.sin(elevation), z - Math.cos(heading) * flat];
+      camera.target = focus;
     }
     const [dx, , dz] = sub(requested, focus), radius = Math.hypot(dx, dz);
     const reach = Math.max(radius, 5) + wallClearance;

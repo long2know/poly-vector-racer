@@ -41,7 +41,8 @@ internal static class SeattleGroundChecks
     {
         var available = true;
         var bounds = SeattleDriveArea.Bounds;
-        // Use the real heights, but don't supply terrain beyond the playable area.
+        // Intentionally use the legacy road-only setup to reach the wall-free shoreline
+        // and isolate the terrain guard, without supplying terrain beyond the playable area.
         var game = new SeattleDrivingSession(roads, (x, z) => available &&
             x >= bounds.MinX && x <= bounds.MaxX && z >= bounds.MinZ && z <= bounds.MaxZ ? elevation.Sample(x, z) : null);
         var map = game.MapStreets.ToArray();

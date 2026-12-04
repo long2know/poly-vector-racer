@@ -50,13 +50,14 @@ body:not([data-experience="flight-training"]) .training-flight-only,
 body:not([data-experience="flight-duel"]) .duel-flight-only,
 body:is([data-experience="flight-training"], [data-experience="flight-duel"]) .non-training-flight,
 body:not([data-experience="arcade-yard"]) .arcade-yard-only,
+body:not([data-experience="seattle-drive"]) .seattle-drive-only,
 body[data-experience="arcade-yard"] .non-arcade-yard { display: none !important; }
 body:not([data-flight-source="original"]) .original-flight-only,
 body[data-flight-source="original"] .authored-flight-only { display: none !important; }
 #viewport { width: 100%; height: 100dvh; min-height: 320px; position: relative; overflow: hidden; isolation: isolate; background: #54746c; }
 #game { width: 100%; height: 100%; display: block; outline: none; touch-action: none; }
-body[data-vehicle="flight"][data-camera="chase"]:is([data-phase="racing"], [data-phase="countdown"]) #game { cursor: grab; }
-body[data-vehicle="flight"][data-camera="chase"]:is([data-phase="racing"], [data-phase="countdown"]) #game.orbiting { cursor: grabbing; }
+body:is([data-vehicle="flight"], [data-experience="seattle-drive"])[data-camera="chase"]:is([data-phase="racing"], [data-phase="countdown"]) #game { cursor: grab; }
+body:is([data-vehicle="flight"], [data-experience="seattle-drive"])[data-camera="chase"]:is([data-phase="racing"], [data-phase="countdown"]) #game.orbiting { cursor: grabbing; }
 .vignette { pointer-events: none; position: absolute; inset: 0; box-shadow: inset 0 0 160px #08130b52; }
 body[data-phase="loading"] .vignette, body[data-phase="ready"] .vignette { background: linear-gradient(90deg, #0d1919e6, #0c171a69 36%, transparent 68%), linear-gradient(0deg, #101b18d9, transparent 40%); }
 .topbar { position: absolute; inset: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 26px 36px; background: linear-gradient(#0b181ab3, transparent); }
@@ -317,8 +318,8 @@ body[data-touch="on"][data-phase="countdown"] #touch-controls {
 #touch-controls .touch-gear { min-height: 44px; width: 68px; font-size: 7px; }
 #touch-controls .touch-hook { min-height: 44px; width: 50px; font-size: 7px; }
 body[data-flight-source="original"] .touch-actions > button { width: 50px !important; min-width: 44px !important; font-size: 6px !important; }
-body[data-vehicle="flight"] #touch-controls { pointer-events: none; }
-body[data-vehicle="flight"] #touch-controls :is(button, #touch-steering) { pointer-events: auto; }
+body:is([data-vehicle="flight"], [data-experience="seattle-drive"]) #touch-controls { pointer-events: none; }
+body:is([data-vehicle="flight"], [data-experience="seattle-drive"]) #touch-controls :is(button, #touch-steering) { pointer-events: auto; }
 body[data-vehicle="flight"] #touch-steering { height: 124px; }
 body[data-vehicle="flight"] #touch-steering-thumb { top: calc(50% - 21px); left: calc(50% - 21px); }
 body[data-vehicle="flight"] .rev-bars { visibility: hidden; }
@@ -374,12 +375,19 @@ body[data-touch="on"] .toast { bottom: 166px; pointer-events: none; }
 }
 @media (max-height: 760px) { .menu-mode { gap: 5px; margin-bottom: 9px; } .menu-mode select { padding: 6px 9px; } }
 
-#flight-view-controls { position: absolute; top: 76px; left: 50%; transform: translateX(-50%); display: flex; gap: 4px; pointer-events: none; }
-#flight-view-controls button {
+:is(#flight-view-controls, #seattle-view-controls) { position: absolute; left: 50%; transform: translateX(-50%); display: flex; gap: 4px; pointer-events: none; }
+#flight-view-controls { top: 76px; }
+#seattle-view-controls { top: 90px; }
+:is(#flight-view-controls, #seattle-view-controls) button {
   pointer-events: auto; touch-action: manipulation; min-height: 30px; min-width: 44px; padding: 0 8px;
   background: #132821e6; border: 1px solid #d6dfd878; white-space: nowrap; font-size: 9px; letter-spacing: .5px;
 }
-#flight-view-controls button:hover { border-color: #ffba82; }
+:is(#flight-view-controls, #seattle-view-controls) button:hover { border-color: #ffba82; }
+#seattle-view-controls button { min-height: 44px; padding-inline: 5px; }
+#seattle-view-controls button:focus-visible { outline-offset: 1px; }
+@media (max-width: 700px) {
+  #seattle-view-controls { top: 76px; left: max(4%, env(safe-area-inset-left)); transform: none; }
+}
 #world-scenery-controls { display: flex; gap: 4px; }
 #world-scenery-controls button[aria-pressed="true"], #training-scan-button[data-scanner="ready"] {
   background: #20443b; border-color: #a4ffcf; color: #d3ffe8;

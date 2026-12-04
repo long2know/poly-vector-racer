@@ -8,6 +8,7 @@ public sealed class SeattleDrivingSession : IGameSession
     private readonly FixedStepClock _clock = new();
     private readonly SeattleTerrain _surface;
     private readonly SeattleStreetGraph _streets;
+    private readonly SeattleBuildingIndex? _buildings;
     private readonly GameSimulation _physics;
     private readonly GameSimulation.Racer _player = new();
     private string _phase = "ready";
@@ -17,15 +18,19 @@ public sealed class SeattleDrivingSession : IGameSession
     private DriverInput _input;
     private DriveDestination? _destination;
     private SeattleDriveRoute? _route;
+    private DriveBuildingCollision? _collision;
+    private DrivePoint _collisionPosition;
     private double _station, _distance, _stillSeconds, _nextReroute;
     private int _revision;
     private bool _auto, _parked, _terrainWaiting;
 
-    public SeattleDrivingSession(string roadsJson, Func<double, double, (double Height, bool IsWater)?> ground)
+    public SeattleDrivingSession(string roadsJson, Func<double, double, (double Height, bool IsWater)?> ground,
+        string? buildingsJson = null)
     {
         ArgumentNullException.ThrowIfNull(roadsJson);
         ArgumentNullException.ThrowIfNull(ground);
         _surface = new(ground);
+        _buildings = buildingsJson is null ? null : new(buildingsJson, _surface);
         _streets = new(roadsJson, _surface);
         // The game-session adapter requires a track; Seattle contacts, progress and rendering never use it.
         Track = TrackDefinition.Create();
@@ -41,7 +46,8 @@ public sealed class SeattleDrivingSession : IGameSession
     public DriveActivity Activity => new(_status,
         _terrainWaiting ? "Waiting for required Seattle street terrain." : _message, _auto,
         _destination?.Id, _revision, _route is null ? null : _status == "arrived" ? 0 : _route.Plan.Length - _station,
-        _distance, _route is null || _status == "arrived" ? null : _route.At(_station + 35), _terrainWaiting, _cruiseSpeed);
+        _distance, _route is null || _status == "arrived" ? null : _route.At(_station + 35), _terrainWaiting, _cruiseSpeed,
+        _buildings?.Count ?? 0, _collision);
 
     private DrivePoint Position => new(_player.Car.X, _player.Car.Z);
     private double Elapsed => _clock.Tick * _clock.StepSeconds;
@@ -160,12 +166,22 @@ public sealed class SeattleDrivingSession : IGameSession
         var water = ground is { IsWater: true };
         var onStreet = !outside && _streets.OnStreet(position);
         var leftAutoStreet = _auto && !onStreet;
+        if (!_parked && _buildings?.Hit(before, _player.Car) is { } building)
+        {
+            StopAtBuilding(before, building);
+            return true;
+        }
         if (outside || water || leftAutoStreet || _parked)
         {
             // A boundary is a solid stop at the current position, never a path correction.
             _player.Car.X = before.X;
             _player.Car.Z = before.Z;
             _player.Car.Vx = _player.Car.Vz = 0;
+            if (_buildings?.Hit(before, _player.Car) is { } heldBuilding)
+            {
+                StopAtBuilding(before, heldBuilding);
+                return true;
+            }
             if (outside)
                 StopAuto("boundary", "Seattle drive area boundary — back up or recover to the start.");
             else if (water)
@@ -177,6 +193,11 @@ public sealed class SeattleDrivingSession : IGameSession
 
         var movement = position.DistanceTo(new(before.X, before.Z));
         _distance += movement;
+        // A stopped car can settle the last fraction of a tick against the same wall.
+        if (_collision is not null && position.DistanceTo(_collisionPosition) >= 0.25)
+            _collision = null;
+        if (_status == "collision" && _collision is not null)
+            return true;
         if (_status is "water" or "boundary" && movement <= 0.001)
             return true;
         if (!onStreet)
@@ -184,12 +205,37 @@ public sealed class SeattleDrivingSession : IGameSession
             if (_status != "off-road") SuspendGuidance();
             return true;
         }
-        if (_status is "off-road" or "water" or "boundary")
+        if (_status is "off-road" or "water" or "boundary" or "collision")
             SetStatus(_destination is null ? "manual" : "guidance", _destination is not null && _route is null
                 ? "Back on a mapped street — restoring GPS guidance."
                 : "Manual control — back on a mapped street.");
         UpdateNavigation(dt);
         return true;
+    }
+
+    private void StopAtBuilding(in GameSimulation.Vehicle before, long building)
+    {
+        ref var car = ref _player.Car;
+        var speed = double.Hypot(car.Vx, car.Vz);
+        car.X = before.X;
+        car.Z = before.Z;
+        car.Yaw = before.Yaw;
+        car.Vx = car.Vz = car.YawRate = 0;
+        // Keep suspension settling on slopes; only reject vertical motion if it reaches the roof or base.
+        if (_buildings!.Hit(before, car) is not null)
+        {
+            car.Y = before.Y;
+            car.Pitch = before.Pitch;
+            car.Roll = before.Roll;
+            car.Vy = car.PitchRate = car.RollRate = 0;
+        }
+        if (_collision?.BuildingId != building)
+        {
+            _collision = new(building, _clock.Tick + 1, speed);
+            _collisionPosition = Position;
+            if (speed > 0.8) GameSimulation.ApplyImpact(_player, Math.Min((speed - 0.8) / 25, 0.8));
+        }
+        StopAuto("collision", "Building collision — steer away or back up.");
     }
 
     private DriverInput AutoInput()
@@ -333,6 +379,9 @@ public sealed class SeattleDrivingSession : IGameSession
             X = spawn.X, Y = sample.Height + 1, Z = spawn.Z, Yaw = SeattleDriveArea.SpawnHeading,
             Grounded = true, Boost = 1, FL = 0.5, FR = 0.5, RL = 0.5, RR = 0.5
         };
+        if (_buildings?.Hit(_player.Car, _player.Car) is { } building)
+            throw new InvalidDataException($"Seattle Drive's start overlaps mapped building {building}.");
+        _collision = null;
         _player.Impact = 0;
     }
 

@@ -203,19 +203,23 @@ function landmarkGeometry({ kind, span }) {
   return mesh;
 }
 
+export function worldBuildingAnchor(row) {
+  if (!Array.isArray(row) || row.length !== 4 || !Number.isSafeInteger(row[0]) ||
+      !Number.isFinite(row[1]) || row[1] < 3 || row[1] > 360 ||
+      !['height', 'levels', 'estimated'].includes(row[2]) || !Array.isArray(row[3]) ||
+      row[3].length < 3 || row[3].length > 200 ||
+      row[3].some(p => !Array.isArray(p) || p.length !== 2 || !p.every(Number.isFinite)))
+    throw new Error('World Flight footprint data contains an invalid building.');
+  const ring = row[3];
+  return [ring.reduce((a, p) => a + p[0], 0) / ring.length, ring.reduce((a, p) => a + p[1], 0) / ring.length];
+}
+
 function buildingsGeometry(rows, terrain, volumes) {
   const mesh = new Builder();
   let count = 0;
   for (const row of rows) {
-    if (!Array.isArray(row) || row.length !== 4 || !Number.isSafeInteger(row[0]) ||
-        !Number.isFinite(row[1]) || row[1] < 3 || row[1] > 360 ||
-        !['height', 'levels', 'estimated'].includes(row[2]) || !Array.isArray(row[3]) ||
-        row[3].length < 3 || row[3].length > 200 ||
-        row[3].some(p => !Array.isArray(p) || p.length !== 2 || !p.every(Number.isFinite)))
-      throw new Error('World Flight footprint data contains an invalid building.');
+    const [x, z] = worldBuildingAnchor(row);
     const [id, height, , ring] = row;
-    const x = ring.reduce((a, p) => a + p[0], 0) / ring.length;
-    const z = ring.reduce((a, p) => a + p[1], 0) / ring.length;
     const h = terrain.sample(x, z);
     if (h === null) throw new Error('Mapped building has no underlying terrain.');
     const roof = ring.map(p => [p[0], h + height, p[1]]);
@@ -238,8 +242,15 @@ function buildingsGeometry(rows, terrain, volumes) {
   return { mesh, count };
 }
 
+export function prepareWorldBuildings(city, rows, terrain) {
+  const volumes = [];
+  const { mesh, count } = buildingsGeometry(rows, terrain, volumes);
+  if (count !== rows.length) throw new Error('A declared Seattle building has no renderable footprint.');
+  return { city, rows, mesh, count, volumes };
+}
+
 export class WorldScenery {
-  constructor(graphics, terrain, runways = []) {
+  constructor(graphics, terrain, runways = [], preparedBuildings) {
     this.graphics = graphics;
     this.terrain = terrain;
     terrain.attach(graphics, runways);
@@ -254,6 +265,14 @@ export class WorldScenery {
         anchorHeight: location.kind === 'golden-gate' ? bridgeDeckTop : anchorHeight };
     });
     this.buildingCount = 0;
+    this.buildingsPrepared = preparedBuildings !== undefined;
+    if (preparedBuildings) {
+      this.city = preparedBuildings.city;
+      this.buildingData = preparedBuildings.rows;
+      this.buildingVolumes = preparedBuildings.volumes;
+      this.buildingCount = preparedBuildings.count;
+      this.cityMesh = graphics.mesh(preparedBuildings.mesh, true);
+    }
     this.setMapRoads(false);
   }
 
@@ -335,6 +354,7 @@ export class WorldScenery {
   }
 
   updateBuildings(x, z, now, ground = false) {
+    if (this.buildingsPrepared) return;
     const city = this.terrain.region.cities?.find(p => Math.hypot(x - p.x, z - p.z) < 27500);
     if (city !== this.city) {
       this.buildingLoad?.abort();

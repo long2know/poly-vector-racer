@@ -184,11 +184,17 @@ Autopilot off. Steering, accelerating, braking or boosting returns control to yo
 Stops are street approaches to Seattle Great Wheel,
 Space Needle, Amazon Spheres, Lumen Field and T-Mobile Park.
 
+In chase view, drag the scene with a mouse or finger to orbit the car. **C**
+switches chase and cockpit. In either view, use the glance buttons or the
+number row or keypad: **4/6** left/right, **2** aft, **1/3/7/9** diagonals, and
+**5**, **8**, or **Center** to reset. Looking around leaves Autopilot on.
+
 Manual driving can explore dry ground within the downtown map boundary.
 Offline GPS and Autopilot use only supported mapped surface streets; leave a
 street to explore manually, and return to one to use guidance again. No bridges,
-freeways, live traffic or routing services are used. Fictional sidewalk walkers
-are decorative and never collide with the car. Pausing also pauses the walkers.
+freeways, live traffic or routing services are used. Mapped building footprints
+are solid; sidewalk walkers and decorative props remain non-colliding.
+Pausing also pauses the walkers.
 The offline map has no lane, one-way or turn-restriction rules; use it only
 in the game. A ZIP without Seattle roads leaves this experience unavailable
 but does not disable flight.

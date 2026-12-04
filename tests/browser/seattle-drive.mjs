@@ -3,7 +3,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { pose, transform } from '../../src/StuntRacer.Browser/wwwroot/engine/math.js';
 
 export async function verifySeattleDrive({
-  focus, evaluate, waitFor, click, select, key, observe, driveUntil, screenshot, virtualPad, setPhone,
+  focus, evaluate, waitFor, click, select, key, tap, observe, driveUntil, screenshot, virtualPad,
+  setPhone, touchTap, verifyTouchTargets, mouseEvent, touchEvent,
 }) {
   const state = 'stuntRacer.observe()';
   const diagnostics = 'stuntRacer.diagnostics()';
@@ -15,6 +16,52 @@ export async function verifySeattleDrive({
   const driveOverlays = ['#seattle-gps', '#seattle-guidance', '#driving-guidance', '.minimap', '#pause-button'];
   const separated = (a, b, gap = 0) =>
     a.right + gap < b.left || a.left - gap > b.right || a.bottom + gap < b.top || a.top - gap > b.bottom;
+  const lookPose = `(() => {
+    const view = ${camera}, player = ${state}.player;
+    if (!view) return null;
+    const angle = (x, z) => Math.atan2(x, z) - player.yaw;
+    const boom = v => angle(v[0] - player.x, v[2] - player.z);
+    const ahead = (view.target[0] - player.x) * Math.sin(player.yaw) + (view.target[2] - player.z) * Math.cos(player.yaw);
+    return { camera: view, player, boom: boom(view.eye), requested: view.requested && boom(view.requested), ahead,
+      gaze: angle(view.target[0] - view.eye[0], view.target[2] - view.eye[2]) };
+  })()`;
+  const look = condition => waitFor(`(() => {const view = ${lookPose}; return view && (${condition}) && view;})()`, 6000);
+  const captured = `document.querySelector('#game').hasPointerCapture(window.__seattleLookPointer)`;
+  const orbiting = `document.querySelector('#game').classList.contains('orbiting')`;
+  const dragLook = async (touch, whileHeld) => {
+    await driveUntil(`${state}.phase === 'racing'`, 8000);
+    const before = await evaluate(lookPose);
+    const start = await evaluate(`(() => {
+      const canvas = document.querySelector('#game'), r = canvas.getBoundingClientRect();
+      canvas.addEventListener('pointerdown', event => { window.__seattleLookPointer = event.pointerId; }, { once: true });
+      return { x: Math.round(r.left + .61 * r.width), y: Math.round(r.top + .43 * r.height) };
+    })()`);
+    assert.equal(await evaluate(`document.elementFromPoint(${start.x}, ${start.y})?.id`), 'game');
+    const dx = touch ? 90 : 185, dy = touch ? 66 : 48;
+    const end = { x: start.x + dx, y: start.y - dy };
+    const mouse = (type, point, button, buttons) =>
+      mouseEvent({ type, ...point, button, buttons, pointerType: 'mouse', clickCount: button === 'left' ? 1 : 0 });
+    if (touch) await touchEvent('touchStart', [{ ...start, id: 41 }]);
+    else {
+      await mouse('mouseMoved', start, 'none', 0);
+      await mouse('mousePressed', start, 'left', 1);
+    }
+    try {
+      await waitFor(`${captured} && ${orbiting}`, 3000);
+      if (touch) await touchEvent('touchMove', [{ ...end, id: 41 }]);
+      else await mouse('mouseMoved', end, 'none', 1);
+      const orbited = await look(`${captured} && view.camera.clear &&
+        Math.cos(view.requested - ${Math.PI - dx * .007}) > .999 &&
+        Math.cos(view.boom - ${before.boom}) < .96`);
+      await whileHeld?.();
+      return orbited;
+    } finally {
+      if (touch) await touchEvent('touchEnd', []);
+      else await mouse('mouseReleased', end, 'left', 0);
+      await waitFor(`!(${captured}) && !(${orbiting})`, 3000);
+      await evaluate('delete window.__seattleLookPointer');
+    }
+  };
   const verifyCarView = async (mode, overlaySelectors = []) => {
     await waitFor(`${camera}?.mode === '${mode}' && Boolean(window.__renderedViewProjection)`);
     const view = await evaluate(`(() => {
@@ -189,12 +236,28 @@ export async function verifySeattleDrive({
   assert.ok(Math.hypot(chaseView.camera.eye[0] - spawn.x, chaseView.camera.eye[2] - spawn.z) > 4.5,
     'The chase correction must remain outside the car.');
   await screenshot('61d-seattle-drive-first-chase.png');
-  await click('camera-button');
+  const straight = await evaluate(lookPose);
+  const desktopOrbit = await dragLook(false);
+  await tap('Digit5');
+  const desktopCentered = await look(`Math.cos(view.boom - ${straight.boom}) > .9999 && view.ahead > 1`);
+  assert.ok(Math.abs(desktopCentered.player.speed) < .7 && Math.abs(desktopCentered.player.steer) < .001 &&
+    !desktopCentered.player.boosting, 'No driver input is applied during mouse orbit or keyboard centering.');
+  await tap('KeyC');
   await waitFor(`${camera}.mode === 'cockpit'`);
   const cockpit = await evaluate(camera);
   assert.equal(cockpit.corrected, false);
   assert.ok(Math.hypot(cockpit.eye[0] - spawn.x, cockpit.eye[2] - spawn.z) < 1,
     'The actual cockpit eye stays in the player body.');
+  const cockpitGlances = {};
+  for (const [code, direction] of [['Digit4', -Math.PI / 2], ['Numpad6', Math.PI / 2], ['Digit2', Math.PI], ['Numpad8', 0]]) {
+    await tap(code);
+    const glanced = await look(`view.camera.mode === 'cockpit' && Math.cos(view.gaze - (${direction})) > .99`);
+    const p = glanced.player;
+    const eye = transform(pose([p.x, p.y, p.z], p.yaw, p.pitch, p.roll), [0, .94, -.35]);
+    assert.ok(Math.hypot(...glanced.camera.eye.map((value, i) => value - eye[i])) < .03,
+      'A cockpit glance rotates the gaze without moving the pilot eye.');
+    cockpitGlances[code] = glanced.gaze;
+  }
   await click('camera-button');
   await waitFor(`${camera}.mode === 'chase'`);
   const startingWalkers = await walkers();
@@ -209,7 +272,7 @@ export async function verifySeattleDrive({
   verifyClearWalkers(walking);
   const stops = await evaluate(`Array.from(document.querySelector('#seattle-destination').options, option => option.value).filter(Boolean)`);
   assert.ok(stops.includes('great-wheel') && stops.includes('space-needle') && stops.includes('amazon-spheres'));
-  let phoneChaseView, phoneGuideView;
+  let phoneChaseView, phoneGuideView, phoneOrbit;
   if (setPhone) {
     await resizePhone(true);
     try {
@@ -217,6 +280,29 @@ export async function verifySeattleDrive({
       await select('seattle-destination', 'great-wheel');
       phoneGuideView = await verifySeattleGps(true);
       await screenshot('61f-seattle-drive-phone-guidance.png');
+      await driveUntil(`${state}.phase === 'racing'`, 8000);
+      const targets = await verifyTouchTargets(['seattle-look-left', 'seattle-view-reset', 'seattle-look-rear', 'seattle-look-right']);
+      const layout = await evaluate(`(() => {
+        const rect = selector => document.querySelector(selector).getBoundingClientRect().toJSON();
+        const portal = rect('#portal-link');
+        return { panels: ['#seattle-gps', '.minimap', '#touch-controls', '#portal-link'].map(rect),
+          portal: portal.left >= 0 && portal.right <= innerWidth &&
+            document.elementFromPoint(portal.x + portal.width / 2, portal.y + portal.height / 2)?.id === 'portal-link' };
+      })()`);
+      assert.ok(layout.portal, 'Portal remains reachable in the narrow Seattle toolbar.');
+      for (const target of targets) assert.ok(layout.panels.every(panel => separated(target, panel)),
+        `${target.id} must not overlap the GPS, minimap, pedal area or Portal.`);
+      await touchTap('camera-button');
+      await touchTap('seattle-look-rear');
+      await look(`view.camera.mode === 'cockpit' && Math.cos(view.gaze) < -.99`);
+      await touchTap('seattle-view-reset');
+      await look(`view.camera.mode === 'cockpit' && Math.cos(view.gaze) > .99`);
+      await touchTap('camera-button');
+      await waitFor(`${camera}.mode === 'chase'`);
+      const phoneStraight = await evaluate(lookPose);
+      phoneOrbit = await dragLook(true);
+      await touchTap('seattle-view-reset');
+      await look(`view.camera.mode === 'chase' && Math.cos(view.boom - ${phoneStraight.boom}) > .9999`);
     } finally {
       await resizePhone(false);
     }
@@ -234,13 +320,19 @@ export async function verifySeattleDrive({
   await driveUntil(`${state}.drive.autopilot && ${state}.drive.drivenDistance > 10 &&
     ${pedestrians}.poses.some(pose => pose.yielding > .05)`, 16000);
   verifyClearWalkers(await walkers());
-  await click('pause-button');
-  await waitFor(`${state}.phase === 'paused'`);
+  const moving = await observe();
+  const movingOrbit = await dragLook(false, async () => {
+    await waitFor(`${state}.drive.autopilot && ${state}.tick > ${moving.tick} && ${state}.player.speed > 2`, 8000);
+    await tap('KeyP');
+    await waitFor(`${state}.phase === 'paused' && !(${captured}) && !(${orbiting})`);
+  });
+  assert.ok(movingOrbit.player.speed > 2, 'The car was moving during the rendered orbit.');
   // The pause command updates native state before the scene replaces its interpolated poses.
   const pauseSubmission = await evaluate(`${diagnostics}.submittedFrames`);
   await waitFor(`${diagnostics}.submittedFrames >= ${pauseSubmission + 2} &&
     ${pedestrians}.time === ${state}.time && ${pedestrians}.visible > 0 &&
     !document.querySelector('#seattle-guidance').checkVisibility()`);
+  await look(`view.ahead > 1 && document.querySelector('#seattle-view-controls').hidden`);
   const paused = await observe();
   const pausedWalkers = await walkers();
   await sleep(350);
@@ -353,11 +445,16 @@ export async function verifySeattleDrive({
     document.querySelector('#map-drive-route').getAttribute('d') === ''`);
   assert.match(await evaluate('document.querySelector("#seattle-gps-status").textContent'), /return to a mapped street/i);
   await screenshot('65-seattle-drive-off-road.png');
+  await driveUntil(`${state}.phase === 'racing'`, 8000);
+  await tap('Numpad2');
+  await look(`view.ahead === 0 && Math.cos(view.requested) > .99`);
+  await tap('KeyR');
+  await look(`${state}.recoveries > ${offRoad.recoveries} && view.ahead > 1`);
 
   await select('game-mode', 'time-attack');
   await waitFor(`${diagnostics}.ready && ${diagnostics}.selectedTrack === 'included:foundry' &&
-    !${state}.drive && ${geography} === null`);
+    !${state}.drive && ${geography} === null && document.querySelector('#seattle-view-controls').hidden`);
   return { origin, scenery, garageView, phoneView, phoneBuggyView, chaseView, phoneChaseView, phoneGuideView,
-    guideView, turnGuideView, cockpit, garageWalkers, walking, guide, paused, pausedWalkers, turn, fast, arrived,
-    reroute, before, manual, offRoad };
+    guideView, turnGuideView, cockpit, cockpitGlances, desktopOrbit, desktopCentered, phoneOrbit, movingOrbit,
+    garageWalkers, walking, guide, paused, pausedWalkers, turn, fast, arrived, reroute, before, manual, offRoad };
 }

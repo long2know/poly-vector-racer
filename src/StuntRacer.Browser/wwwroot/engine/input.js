@@ -41,7 +41,7 @@ const flightTouches = new Set(['right', 'left', 'throttle-up', 'throttle-down', 
 const actions = { KeyC: 'camera', KeyR: 'recover', KeyP: 'pause', Escape: 'pause',
   KeyM: 'mute', KeyF: 'fullscreen', Enter: 'start', KeyH: 'help', KeyG: 'gear', KeyK: 'hook', KeyV: 'flight-hud',
   KeyT: 'scan', F3: 'stats' };
-const flightViews = ['rear-left', 'rear', 'rear-right', 'left', 'forward', 'right', 'forward-left', 'forward', 'forward-right'];
+const lookViews = ['rear-left', 'rear', 'rear-right', 'left', 'forward', 'right', 'forward-left', 'forward', 'forward-right'];
 const throttleTrim = { 'throttle-up': 1, 'throttle-down': -1 };
 const boostsOnSlide = control => control === 'throttle' || control === 'throttle-up';
 
@@ -75,11 +75,11 @@ export class Input {
     window.addEventListener('keydown', event => {
       if (event.target instanceof Element && (event.target.closest('button, input, select, textarea') ||
           event.code === 'Enter' && event.target.closest('.toolbar a[href]'))) return;
-      if (this.mode === 'flight' && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      if ((this.mode === 'flight' || this.mode === 'seattle-drive') && !event.altKey && !event.ctrlKey && !event.metaKey) {
         const digit = /^(?:Digit|Numpad)([1-9])$/.exec(event.code);
         if (digit) {
           event.preventDefault();
-          if (!event.repeat) onAction('flight-view', flightViews[Number(digit[1]) - 1]);
+          if (!event.repeat) onAction(this.mode === 'flight' ? 'flight-view' : 'seattle-view', lookViews[Number(digit[1]) - 1]);
           return;
         }
       }
@@ -200,7 +200,7 @@ export class Input {
   }
 
   setMode(mode, throttle = 0, scanner = false) {
-    if (!['racing', 'flight'].includes(mode)) throw new Error(`Unknown input mode: ${mode}`);
+    if (!['racing', 'flight', 'seattle-drive'].includes(mode)) throw new Error(`Unknown input mode: ${mode}`);
     this.mode = mode;
     this.scanEnabled = mode === 'flight' && scanner;
     this.setFlightThrottle(throttle);

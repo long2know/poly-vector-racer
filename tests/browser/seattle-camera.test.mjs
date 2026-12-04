@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { lookAt, multiply, perspective, pose, transform } from '../../src/StuntRacer.Browser/wwwroot/engine/math.js';
+import { dot, lookAt, multiply, normalize, perspective, pose, sub, transform } from '../../src/StuntRacer.Browser/wwwroot/engine/math.js';
 import { SeattleCamera } from '../../src/StuntRacer.Browser/wwwroot/world-drive-camera.js';
 import { WorldDriveScene } from '../../src/StuntRacer.Browser/wwwroot/world-drive-scene.js';
 
@@ -45,7 +45,14 @@ test('the Seattle render clears the baked wall on the first chase frame and keep
   assert.equal(chase.corrected, true);
   assert.ok(chase.requested[0] < 167.69 && chase.eye[0] > 168, 'The submitted eye crosses to the street side of the same wall.');
   assert.ok(Math.hypot(chase.eye[0] - x, chase.eye[2] - z) > 5, 'Do not retract inside the car.');
-  const cockpit = render('racing', 'cockpit', 2);
+  scene.seattleCamera.orbitView(185, -48);
+  const orbit = render('racing', 'chase', 2).camera;
+  assert.equal(orbit.clear, true);
+  assert.ok(orbit.eye[1] - chase.eye[1] > 1 && Math.hypot(orbit.eye[0] - chase.eye[0], orbit.eye[2] - chase.eye[2]) > 4,
+    'Drag must move the actual submitted view up and around the car while keeping it visible.');
+  scene.seattleCamera.setView('forward');
+  assert.deepEqual(render('racing', 'chase', 3).camera.eye, chase.eye);
+  const cockpit = render('racing', 'cockpit', 4);
   assert.deepEqual(cockpit.camera.eye, transform(pose([x, player.y, z], player.yaw), [0, .94, -.35]));
   assert.ok(cockpit.frame.draws.some(draw => draw.mesh === scene.cockpitBodies.buggy));
   const reset = render('ready', 'cockpit', 0).camera;
@@ -62,6 +69,39 @@ function chase(solver, buildings) {
 }
 
 const flat = { sample: () => 5, visualSample: () => 5 };
+
+test('a snapped Seattle chase view still guards the sightline to the car and center restores its old framing', () => {
+  const solver = new SeattleCamera(flat);
+  const sideWall = [{ id: 21, bottom: 0, top: 16, ring: [[4.6, -4], [4.8, -4], [4.8, 4], [4.6, 4]] }];
+  const centered = chase(solver, sideWall);
+  solver.setView('right');
+  const side = chase(solver, sideWall);
+  assert.ok(side.requested[0] > 7 && Math.abs(side.requested[2]) < .02, 'Right places the chase boom on the car’s right.');
+  assert.equal(side.obstruction, 21, 'The right orbit must still use the real car-to-eye visibility probes.');
+  assert.equal(side.clear, true);
+  assert.ok(side.eye[0] > 2 && Math.abs(side.eye[2]) > 4, 'Look around the wall without returning to the centered view.');
+  solver.reset(); // The scene calls reset on a discontinuity such as a run restart.
+  assert.deepEqual(chase(solver, sideWall), centered);
+});
+
+test('cockpit glances rotate the gaze in the moving car’s frame without moving the pilot eye', () => {
+  const solver = new SeattleCamera(flat);
+  const driver = { ...player, yaw: .8, pitch: .13, roll: -.2, speed: 13 };
+  const rotation = pose([0, 0, 0], driver.yaw, driver.pitch, driver.roll);
+  const body = pose([driver.x, driver.y, driver.z], driver.yaw, driver.pitch, driver.roll);
+  const base = { eye: transform(body, [0, .94, -.35]), target: transform(body, [.05, .88, 30]), up: [0, 1, 0], fov: 1.4 };
+  const view = () => solver.update({ ...base }, driver, dt, 'cockpit', false, 0, canvas, []);
+  const forward = view();
+  for (const [direction, axis] of [['left', [-1, 0, 0]], ['right', [1, 0, 0]], ['rear', [0, 0, -1]]]) {
+    solver.setView(direction);
+    const glance = view();
+    assert.deepEqual(glance.eye, forward.eye);
+    assert.ok(dot(normalize(sub(glance.target, glance.eye)), transform(rotation, axis)) > .9999,
+      `${direction} must follow the car’s yaw, pitch and roll, not world axes.`);
+  }
+  solver.setView('forward');
+  assert.deepEqual(view(), forward);
+});
 
 test('a thin wall between an outside chase eye and the car forces a lateral fallback and eases back after it clears', () => {
   const solver = new SeattleCamera(flat);
