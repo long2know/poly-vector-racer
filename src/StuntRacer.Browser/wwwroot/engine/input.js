@@ -73,7 +73,8 @@ export class Input {
     this.onDevice = onDevice;
     const signal = this.events.signal;
     window.addEventListener('keydown', event => {
-      if (event.target instanceof Element && event.target.closest('button, input, select, textarea')) return;
+      if (event.target instanceof Element && (event.target.closest('button, input, select, textarea') ||
+          event.code === 'Enter' && event.target.closest('.toolbar a[href]'))) return;
       if (this.mode === 'flight' && !event.altKey && !event.ctrlKey && !event.metaKey) {
         const digit = /^(?:Digit|Numpad)([1-9])$/.exec(event.code);
         if (digit) {

@@ -14,7 +14,7 @@ const python = (...args) => promisify(execFile)('python3', ['-B', ...args]);
 
 async function withHost(mount, check, sourcePackage = '', catalog = '', flightPackage = '', worldAtlas = '', extraEnv = {}) {
   const child = spawn('bash', ['scripts/dotnet.sh', assembly, '--urls', 'http://127.0.0.1:0'], {
-    env: { ...process.env, BASE_URL: mount, STUNT_BUNDLE: bundle,
+    env: { ...process.env, BASE_URL: mount, HOME_URL: undefined, STUNT_BUNDLE: bundle,
       STUNT_AMIGA_PACKAGE: sourcePackage, STUNT_TRACK_CATALOG: catalog, STUNT_FLIGHT_PACKAGE: flightPackage,
       STUNT_WORLD_ATLAS: worldAtlas, ...extraEnv },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -50,7 +50,7 @@ async function withHost(mount, check, sourcePackage = '', catalog = '', flightPa
 }
 
 test('root deployment serves the actual WASM resources with correct MIME types and compression', async () => {
-  await withHost('', async url => {
+  await withHost('', async (url, log) => {
     const page = await fetch(url);
     assert.equal(page.status, 200);
     assert.match(await page.text(), /src="\.\/main\.js"/);
@@ -64,6 +64,8 @@ test('root deployment serves the actual WASM resources with correct MIME types a
     assert.deepEqual([...new Uint8Array(await wasm.arrayBuffer()).slice(0, 4)], [0, 97, 115, 109]);
     assert.equal((await (await fetch(`${url}/healthz`)).json()).baseUrl, '');
     const config = await (await fetch(`${url}/runtime-config.json`)).json();
+    assert.equal(config.homeUrl, '/');
+    assert.doesNotMatch(log(), /Invalid HOME_URL/);
     assert.equal(config.sourcePackageAvailable, false);
     assert.equal(config.worldAtlasUrl, null);
     assert.equal(config.worldFlightUrl, null);
@@ -745,23 +747,64 @@ test('invalid catalogs fail startup instead of serving ambiguous, escaping or li
 });
 
 test('runtime BASE_URL mounts HTML, modules and WASM without rebuilding the bundle', async () => {
-  await withHost('/stunt-car-racer/', async url => {
-    const canonical = await fetch(`${url}/stunt-car-racer?from=proxy`, { redirect: 'manual' });
+  const mount = '/games/stunt-car-racer';
+  await withHost(`${mount}/`, async url => {
+    const canonical = await fetch(`${url}${mount}?from=proxy`, { redirect: 'manual' });
     assert.equal(canonical.status, 308);
-    assert.equal(canonical.headers.get('location'), '/stunt-car-racer/?from=proxy');
+    assert.equal(canonical.headers.get('location'), `${mount}/?from=proxy`);
     assert.equal((await fetch(`${url}/`)).status, 404);
     assert.equal((await fetch(`${url}/main.js`)).status, 404);
-    assert.equal((await fetch(`${url}/stunt-car-racer-extra/main.js`)).status, 404);
-    const page = await fetch(`${url}/stunt-car-racer/`);
+    assert.equal((await fetch(`${url}${mount}-extra/main.js`)).status, 404);
+    const page = await fetch(`${url}${mount}/`);
     assert.equal(page.status, 200);
-    assert.match(await page.text(), /href="\.\/styles\.css"/);
-    const entry = await fetch(`${url}/stunt-car-racer/main.js`);
+    const html = await page.text();
+    assert.match(html, /href="\.\/styles\.css"/);
+    assert.match(html.match(/<nav class="toolbar"[^>]*>[\s\S]*?<\/nav>/)?.[0] ?? '',
+      /<a id="portal-link" href="\/">PORTAL<\/a>/, 'the static toolbar link leaves the mount in the same tab');
+    const config = await fetch(`${url}${mount}/runtime-config.json`);
+    assert.equal(config.headers.get('cache-control'), 'no-store');
+    assert.equal((await config.json()).homeUrl, '/');
+    const entry = await fetch(`${url}${mount}/main.js`);
     assert.equal(entry.status, 200);
     assert.match(await entry.text(), /import\('\.\/_framework\/dotnet\.js'\)/);
-    assert.equal((await fetch(`${url}/stunt-car-racer/engine/input.js`)).status, 200);
-    assert.equal((await fetch(`${url}/stunt-car-racer/_framework/StuntRacer.Core.wasm`)).status, 200);
+    assert.equal((await fetch(`${url}${mount}/engine/input.js`)).status, 200);
+    assert.equal((await fetch(`${url}${mount}/_framework/StuntRacer.Core.wasm`)).status, 200);
     const health = await (await fetch(`${url}/healthz`)).json();
     assert.equal(health.status, 'ready');
-    assert.equal(health.baseUrl, '/stunt-car-racer');
+    assert.equal(health.baseUrl, mount);
   });
+});
+
+test('runtime HOME_URL configures Portal without changing the mount or requiring a rebuild', async t => {
+  const mount = '/games/stunt-car-racer';
+  const cases = [
+    ['root-relative path with query and fragment', '/dashboard?tab=games#recent', true],
+    ['full HTTPS URL', 'https://games.long2know.com', true],
+    ['full HTTP URL', 'http://games.example:8080/dashboard', true],
+    ['empty value', '', false],
+    ['mount-relative path', 'dashboard', false],
+    ['script scheme', 'javascript:void(0)', false],
+    ['protocol-relative path', '//example.invalid/dashboard', false],
+    ['credentials', 'https://user:password@example.invalid/', false],
+    ['empty userinfo', 'https://@example.invalid/', false],
+    ['ambiguous slash', '/\\example.invalid/dashboard', false],
+    ['control character', '/dash\tboard', false],
+    ['missing authority', 'https:///dashboard', false],
+    ['malformed escape', '/dashboard%zz', false],
+  ];
+  for (const [name, homeUrl, valid] of cases) {
+    await t.test(name, async () => {
+      await withHost(mount, async (url, log) => {
+        const response = await fetch(`${url}${mount}/runtime-config.json`);
+        assert.equal(response.status, 200);
+        assert.equal(response.headers.get('cache-control'), 'no-store');
+        assert.equal((await response.json()).homeUrl, valid ? homeUrl : '/');
+        if (valid) assert.doesNotMatch(log(), /Invalid HOME_URL/);
+        else {
+          assert.match(log(), /Invalid HOME_URL/);
+          if (homeUrl) assert.ok(!log().includes(homeUrl), 'the supplied URL must not be logged');
+        }
+      }, '', '', '', '', { HOME_URL: homeUrl });
+    });
+  }
 });

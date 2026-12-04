@@ -8,5 +8,6 @@ services:
     user: "1000:1000"
     environment:
       BASE_URL: ${BASE_URL-/poly-vector-racer}
+      HOME_URL: ${HOME_URL-/}
     ports:
       - "${STUNT_PORT:-8913}:8080"

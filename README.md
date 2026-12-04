@@ -334,6 +334,15 @@ for an existing deployment. `/healthz` is always at the upstream root.
 `POLY_VECTOR_RACER_IMAGE` can select an immutable image digest or a
 `sha-<commit>` tag for repeatable deployment or rollback.
 
+`HOME_URL` sets where the **PORTAL** link opens in the same tab. When unset
+(or when serving the standalone static bundle without runtime config), it
+goes to `/` on the current origin, regardless of `BASE_URL`. Use a path starting
+with a single slash, such as `/dashboard` (with an optional query or fragment), or
+a full HTTP(S) URL without credentials, such as `https://games.long2know.com`.
+Invalid settings log a warning and fall back to `/`. Restart the host with the
+new environment, or run
+`HOME_URL=/dashboard docker compose up -d --force-recreate`; no rebuild is needed.
+
 No volume is needed for the base game. `STUNT_WORLD_ATLAS` is the only
 geographic scenery setting. Point it at an absolute directory outside the web
 root. Put either or both datasets there:
