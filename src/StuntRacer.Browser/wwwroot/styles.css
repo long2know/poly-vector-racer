@@ -225,6 +225,9 @@ dd { margin: 0; }
 .preferences { display: grid; grid-template-columns: 1fr 1fr; gap: 15px; border-top: 1px solid #75946a44; padding-top: 20px; }
 .preferences label { display: grid; gap: 10px; font-size: 8px; color: #adbea1; letter-spacing: 1.3px; }
 select { padding: 10px; background: #0e1a15; border: 1px solid #78916c66; color: #dee6d5; min-width: 0; font-size: 11px; }
+.graphics-preferences select { min-height: 44px; }
+#graphics-style-status { color: #f3b07b; }
+#graphics-style-status:empty { margin: 0; }
 .track-import { border-top: 1px solid #75946a44; margin-top: 22px; padding-top: 14px; }
 .track-import h3 { font-size: 9px; color: #f3b07b; letter-spacing: 1.4px; }
 .import-buttons { display: flex; flex-wrap: wrap; gap: 10px; }

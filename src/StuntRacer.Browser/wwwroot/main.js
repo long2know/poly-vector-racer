@@ -139,6 +139,7 @@ function fail(error) {
   $('physics-mode').disabled = true;
   $('game-mode').disabled = true;
   $('session-mode').disabled = true;
+  $('graphics-style').disabled = true;
   $('source-track-button').disabled = true;
   $('track-select').disabled = true;
   $('session-track').disabled = true;
@@ -150,14 +151,15 @@ function fail(error) {
   console.error(error);
 }
 
-function phaseChanged() {
+function phaseChanged(preserveView = false) {
   if (lastPhase === state.phase) return;
   lastPhase = state.phase;
   document.body.dataset.phase = state.phase;
   $('hud').hidden = state.phase === 'ready';
   $('pause-panel').hidden = state.phase !== 'paused';
   $('finish-panel').hidden = state.phase !== 'finished';
-  if (flightPlaying() || seattlePlaying()) updateViewControls();
+  if (preserveView) endViewDrag();
+  if (preserveView || flightPlaying() || seattlePlaying()) updateViewControls();
   else resetView();
   updateWorldAircraftControl();
   $('atlas-ap').hidden = !atlasFlight || state.phase !== 'racing';
@@ -693,7 +695,7 @@ async function action(name, value) {
   if (name === 'help') {
     if ($('help-dialog').open) $('help-dialog').close();
     else {
-      if (state && ['racing', 'countdown'].includes(state.phase)) pause();
+      if (state && ['racing', 'countdown'].includes(state.phase)) pause({ preserveView: true });
       $('help-dialog').showModal();
     }
     return;
@@ -830,11 +832,11 @@ async function action(name, value) {
   }
 }
 
-function pause() {
+function pause({ preserveView = false } = {}) {
   if (!api || !['racing', 'countdown'].includes(state.phase)) return;
   api.Command('pause');
   state = JSON.parse(api.Observe());
-  phaseChanged();
+  phaseChanged(preserveView);
   audio.silence();
   input.clear();
 }
@@ -846,7 +848,7 @@ function updateStats() {
     `CPU ${cpuMs.toFixed(2)} ms / C# ${simulationMs.toFixed(2)} ms / draw ${submissionMs.toFixed(2)} ms\n` +
     `GPU timer ${graphics.gpuMilliseconds?.toFixed(2) ?? 'unavailable'} ms\n` +
     `GPU queue ${graphics.pendingFrames} / 2 / wait skips ${skippedRate.toFixed(0)}/s\n` +
-    `${canvas.width} x ${canvas.height} / ${graphics.quality} / simulation tick ${state.tick}\n` +
+    `${canvas.width} x ${canvas.height} / ${graphics.style} / ${graphics.quality} / simulation tick ${state.tick}\n` +
     `Physics ${compatibility.physicsProfile} / data ${compatibility.trackData}\n${graphics.device}`);
 }
 
@@ -1167,7 +1169,7 @@ function updateSourceOptions() {
 
 function setTrackBusy(busy) {
   trackBusy = busy;
-  for (const id of ['start-button', 'track-select', 'session-track', 'import-track-button', 'physics-mode'])
+  for (const id of ['start-button', 'track-select', 'session-track', 'import-track-button', 'physics-mode', 'graphics-style'])
     $(id).disabled = busy || !ready;
   if (state?.drive && state.phase === 'ready')
     $('start-button').disabled ||= !scene.hasDetailedGround(state.player);
@@ -1474,8 +1476,24 @@ async function configureSourceAvailability() {
   }
 }
 
+function applyVisualStyle(style) {
+  let message = '';
+  try {
+    if (style !== graphics.style) graphics.setStyle(style);
+  } catch (error) {
+    const requested = style === 'realistic' ? 'Realistic' : 'Polygonal';
+    const applied = graphics.style === 'realistic' ? 'Realistic' : 'Polygonal';
+    message = `Couldn't apply ${requested} graphics on this device. Using ${applied}.`;
+    console.warn(message, error);
+  }
+  $('graphics-style').value = graphics.style;
+  text('graphics-style-status', message);
+  return message;
+}
+
 function replaceTrack(track) {
   try {
+    const { quality, style } = graphics;
     dismissToast();
     cancelAnimationFrame(frame);
     audio.silence();
@@ -1484,8 +1502,9 @@ function replaceTrack(track) {
     scene?.dispose?.();
     graphics.dispose();
     graphics = new Graphics(canvas);
-    graphics.setQuality($('graphics-quality').value);
+    graphics.setQuality(quality);
     configureTrack(track);
+    applyVisualStyle(style);
     ready = false;
     lastPhase = undefined;
     previousTime = undefined;
@@ -1566,6 +1585,8 @@ function tick(now) {
       setTrackBusy(false);
       text('start-label', startLabel());
       text('load-status', 'ENGINE READY / CLICK TO DRIVE');
+      const styleStatus = $('graphics-style-status').textContent;
+      if (styleStatus && !$('help-dialog').open) toast(styleStatus, 8000);
       document.body.dataset.ready = 'true';
     }
     updateHud(seconds);
@@ -1656,6 +1677,11 @@ function bind() {
   window.addEventListener('unhandledrejection', event => {
     event.preventDefault();
     fail(event.reason ?? new Error('An asynchronous game resource failed to load.'));
+  });
+  $('graphics-style').addEventListener('change', event => {
+    if (!ready || trackBusy || failed) return;
+    const message = applyVisualStyle(event.target.value);
+    if (message && !$('help-dialog').open) toast(message, 8000);
   });
   $('graphics-quality').addEventListener('change', event => {
     try { graphics.setQuality(event.target.value); }
@@ -2003,6 +2029,8 @@ async function boot() {
   startupDeadline = setTimeout(() => fail(new Error(
     'The WebAssembly engine did not finish loading. Check the connection and reload the game.')), 60000);
   graphics = new Graphics(canvas);
+  $('graphics-style').value = graphics.style;
+  $('graphics-quality').value = graphics.quality;
   input = new Input(canvas, (name, value) => { void action(name, value).catch(fail); }, pad => {
     updateInputLabel();
     if (pad) {
@@ -2076,7 +2104,7 @@ async function boot() {
       mainThreadMilliseconds: cpuMs, gpuMilliseconds: graphics.gpuMilliseconds,
       simulationMilliseconds: simulationMs, submissionMilliseconds: submissionMs,
       callbackRate, submittedRate, skippedRate, pendingFrames: graphics.pendingFrames,
-      skippedFrames: graphics.skippedFrames, quality: graphics.quality,
+      skippedFrames: graphics.skippedFrames, quality: graphics.quality, visualStyle: graphics.style,
       resolution: { width: canvas.width, height: canvas.height },
       audioState: audio.context?.state ?? 'locked', audioRms: audio.level(),
       audioEvents: audio.events, muted: audio.muted, camera,

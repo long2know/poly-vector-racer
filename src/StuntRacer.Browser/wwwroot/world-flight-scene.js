@@ -1,5 +1,6 @@
 import { FlightScene } from './flight-scene.js';
 import { Builder } from './scene.js';
+import { surfaceFinish } from './engine/graphics.js';
 import { cross, dot, pose, sub } from './engine/math.js';
 import { triangulate } from './engine/triangulate.js';
 import { fetchWorldJson } from './world-terrain.js';
@@ -103,7 +104,7 @@ function spheres(mesh) {
       const tint = ((a + 11 * b + 7 * c) % 7) * .017;
       const colour = band < 4 ? [.13 + tint, .39 + tint, .29 + tint / 2] : [.19 + tint, .45 + tint, .52 + tint];
       const outward = dot(cross(sub(q, p), sub(r, p)), sub(p, middle)) > 0;
-      mesh.triangle(p, ...(outward ? [q, r] : [r, q]), colour, 2);
+      mesh.triangle(p, ...(outward ? [q, r] : [r, q]), colour, surfaceFinish.glass);
       for (const [i, j] of [[a, b], [b, c], [c, a]]) {
         const key = Math.min(i, j) * joints.length + Math.max(i, j);
         if (ribs.has(key)) continue;
@@ -230,11 +231,11 @@ function buildingsGeometry(rows, terrain, volumes) {
     const faces = triangulate(roof);
     if (!faces.length) continue;
     const color = buildingColours[id % buildingColours.length];
-    for (const face of faces) mesh.triangle(...face.map(i => roof[i]), color.map(c => c * 1.04), 0);
+    for (const face of faces) mesh.triangle(...face.map(i => roof[i]), color.map(c => c * 1.04), surfaceFinish.roof);
     for (let i = 0; i < roof.length; i++) {
       const a = roof[i], b = roof[(i + 1) % roof.length];
       if (a[0] === b[0] && a[2] === b[2]) continue;
-      mesh.quad([a[0], h - 5, a[2]], a, b, [b[0], h - 5, b[2]], color, 2);
+      mesh.quad([a[0], h - 5, a[2]], a, b, [b[0], h - 5, b[2]], color, surfaceFinish.metalFacade);
     }
     volumes?.push({ id, ring, bottom: h - 5, top: h + height });
     count++;
@@ -299,6 +300,7 @@ export class WorldScenery {
     frame.draws.unshift(...tiles.map(({ mesh, offset, shadow }) => ({ mesh, model: pose(sub(offset, origin)), shadow })));
     frame.camera.eye = sub(frame.camera.eye, origin);
     frame.camera.target = sub(frame.camera.target, origin);
+    frame.camera.materialOrigin = [origin[0], origin[2]];
     frame.camera.far = far;
     frame.camera.fogDistance = options.fogDistance ?? (ground ? far * .86 : 137000);
     frame.camera.logarithmicDepth = true;

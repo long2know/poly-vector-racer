@@ -1,5 +1,7 @@
+import { surfaceFinish } from './engine/graphics.js';
 import { lerp3, mix } from './engine/math.js';
 
+const { vehiclePaint: paint, glass: glazing } = surfaceFinish;
 const teal = [.095, .55, .50], glass = [.085, .17, .205], roof = [.035, .066, .080];
 const cladding = [.051, .067, .075], well = [.022, .029, .034], satin = [.48, .55, .54];
 const coral = [1, .075, .047], runningLight = [.75, .97, .91];
@@ -52,7 +54,7 @@ function addDeck(mesh, color, rows) {
   for (let i = 1; i < rows.length; i++) {
     const a = deckRow(rows[i - 1]), b = deckRow(rows[i]);
     for (let j = 0; j < 4; j++)
-      mesh.quad(a[j], b[j], b[j + 1], a[j + 1], shade(color, j === 0 || j === 3 ? 1 : 1.11), 2);
+      mesh.quad(a[j], b[j], b[j + 1], a[j + 1], shade(color, j === 0 || j === 3 ? 1 : 1.11), paint);
   }
 }
 
@@ -63,7 +65,7 @@ function addShell(mesh, color, rows) {
       const a = sideRow(rows[i - 1], side), b = sideRow(rows[i], side);
       for (let j = 0; j < panels.length; j++) {
         const face = [a[j], a[j + 1], b[j + 1], b[j]];
-        mesh.quad(...(side < 0 ? face : face.reverse()), panels[j], j < 2 ? 2 : 0);
+        mesh.quad(...(side < 0 ? face : face.reverse()), panels[j], j < 2 ? paint : 0);
       }
     }
     for (const z of [-.47, .12]) {
@@ -83,7 +85,7 @@ function addShell(mesh, color, rows) {
     const outline = [...sideRow(row, -1).slice(1).reverse(), ...deckRow(row), ...sideRow(row, 1).slice(1)];
     if (row[0] > 0) outline.reverse();
     for (let i = 0; i < outline.length; i++)
-      mesh.triangle([0, -.025, row[0]], outline[i], outline[(i + 1) % outline.length], color, 2);
+      mesh.triangle([0, -.025, row[0]], outline[i], outline[(i + 1) % outline.length], color, paint);
   }
   mesh.box([0, -.365, 0], [1.46, .155, 3.63], well);
 }
@@ -99,27 +101,27 @@ function addPavilion(mesh, color) {
       const a = cabin[i - 1], b = cabin[i];
       const face = [cabinCorner(a, side, true), cabinCorner(a, side, false),
         cabinCorner(b, side, false), cabinCorner(b, side, true)];
-      mesh.quad(...(side < 0 ? face : face.reverse()), glass, 2);
+      mesh.quad(...(side < 0 ? face : face.reverse()), glass, glazing);
     }
     for (const [i, width] of [[0, .036], [2, .019], [4, .024]]) {
       const row = cabin[i];
       mesh.beam(cabinCorner(row, side, false), cabinCorner(row, side, true),
-        width, i === 2 ? roof : shade(color, .76), 2, 6);
+        width, i === 2 ? roof : shade(color, .76), i === 2 ? 2 : paint, 6);
     }
     mesh.box([side * .855, .432, .70], [.19, .083, .16], roof, 2);
-    mesh.box([side * .884, .48, .705], [.131, .03, .122], color, 2);
+    mesh.box([side * .884, .48, .705], [.131, .03, .122], color, paint);
   }
   for (let i = 1; i < cabin.length; i++) {
     const a = cabin[i - 1], b = cabin[i], crown = row => [0, row[4] + .045, row[3]];
-    mesh.quad(cabinCorner(a, -1, true), cabinCorner(b, -1, true), crown(b), crown(a), roof, 2);
-    mesh.quad(crown(a), crown(b), cabinCorner(b, 1, true), cabinCorner(a, 1, true), roof, 2);
+    mesh.quad(cabinCorner(a, -1, true), cabinCorner(b, -1, true), crown(b), crown(a), roof, paint);
+    mesh.quad(crown(a), crown(b), cabinCorner(b, 1, true), cabinCorner(a, 1, true), roof, paint);
   }
   for (const row of [cabin[0], cabin.at(-1)]) {
     const sign = Math.sign(row[0]);
     const lower = [0, row[1] + .023, row[0] + sign * .037], upper = [0, row[4] + .045, row[3]];
     for (const side of [-1, 1]) {
       const face = [cabinCorner(row, side, false), lower, upper, cabinCorner(row, side, true)];
-      mesh.quad(...(side === sign ? face.reverse() : face), shade(glass, side < 0 ? 1.17 : 1.06), 2);
+      mesh.quad(...(side === sign ? face.reverse() : face), shade(glass, side < 0 ? 1.17 : 1.06), glazing);
     }
   }
 }

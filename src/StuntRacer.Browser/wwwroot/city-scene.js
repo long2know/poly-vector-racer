@@ -1,4 +1,5 @@
 import { Builder, RaceScene } from './scene.js';
+import { surfaceFinish } from './engine/graphics.js';
 import { add, lerp3, multiply, normalize, pose, scale, sub } from './engine/math.js';
 import { appendWalker, makeWalkerRig } from './world-actors.js';
 
@@ -52,19 +53,19 @@ function makeBuilding(mesh, building) {
   const { centerX: x, centerZ: z, width, depth, height, baseY, yaw, style } = building;
   const frame = pose([x, baseY, z], yaw);
   const colour = palette[style] ?? palette.industrial;
-  mesh.box([0, height / 2, 0], [width, height, depth], colour, 2, frame);
-  mesh.box([0, height + 0.5, 0], [width + 1.5, 1, depth + 1.5], charcoal, 2, frame);
+  mesh.box([0, height / 2, 0], [width, height, depth], colour, surfaceFinish.metalConcrete, frame);
+  mesh.box([0, height + 0.5, 0], [width + 1.5, 1, depth + 1.5], charcoal, surfaceFinish.metalRoof, frame);
   const rows = Math.min(13, Math.max(1, Math.floor(height / 8)));
   const columns = Math.min(6, Math.max(2, Math.floor(width / 12)));
   for (const side of [-1, 1]) for (let row = 0; row < rows; row++) for (let column = 0; column < columns; column++) {
     const wx = (column - (columns - 1) / 2) * width / columns;
     const wy = 4 + row * (height - 6) / rows;
     mesh.box([wx, wy, side * (depth / 2 + 0.035)], [width / columns * 0.57, 2.8, 0.06],
-      (row + column) % 7 === 0 ? [0.62, 0.65, 0.45] : [0.09, 0.19, 0.22], 2, frame);
+      (row + column) % 7 === 0 ? [0.62, 0.65, 0.45] : [0.09, 0.19, 0.22], surfaceFinish.glass, frame);
   }
   for (const side of [-1, 1]) {
     mesh.box([side * (width / 2 + 0.025), height * 0.48, 0],
-      [0.05, height * 0.88, depth * 0.48], [0.12, 0.23, 0.26], 2, frame);
+      [0.05, height * 0.88, depth * 0.48], [0.12, 0.23, 0.26], surfaceFinish.glass, frame);
     if (style === 'brick-warehouse')
       mesh.box([side * width * 0.2, 2, -depth / 2 - 0.04], [width * 0.24, 4, 0.08], charcoal, 2, frame);
   }
@@ -109,7 +110,7 @@ function makeCity(world) {
           streetStrip(road, add(p, [0, 0.012, 0]), add(q, [0, 0.012, 0]), side * street.width / 4, 0.12, 0.008, cream);
         if (street.sidewalkWidth > 0)
           streetStrip(road, p, q, side * (street.width + street.sidewalkWidth) / 2,
-            street.sidewalkWidth, street.sidewalkHeight, pavement);
+            street.sidewalkWidth, street.sidewalkHeight, pavement, surfaceFinish.concrete);
       }
     }
     if (!street.bridge) for (let s = 30; s < length - 20; s += 85) {
@@ -127,7 +128,8 @@ function makeCity(world) {
         [1.15, 0.015, 3.2], cream, 0, frame);
   }
   for (const walkway of world.walkways) for (let i = 0; i < walkway.points.length - 1; i++)
-    streetStrip(land, point(walkway.points[i]), point(walkway.points[i + 1]), 0, walkway.width, 0.025, [0.62, 0.57, 0.43]);
+    streetStrip(land, point(walkway.points[i]), point(walkway.points[i + 1]), 0, walkway.width, 0.025,
+      [0.62, 0.57, 0.43], surfaceFinish.concrete);
   for (const building of world.buildings) makeBuilding(props, building);
   for (const structure of world.structures) {
     const { centerX: x, centerZ: z, baseY, width, depth, height, yaw, style } = structure;

@@ -1,4 +1,5 @@
 import { Builder } from './scene.js';
+import { surfaceFinish } from './engine/graphics.js';
 import { ForestLayer } from './world-forest.js';
 import { emitGroundDetails, emitGroundPavement, indexGroundRoads, roadBounds, VisibleSidewalks } from './world-ground-roads.js';
 
@@ -412,13 +413,13 @@ class SeattleRoadLayer {
 
 function colourAt(a, b, c, step, water) {
   if (water >= 2) return [[0.065, 0.235, 0.29], 5];
-  if (water === 1) return [[0.15, 0.26, 0.2], 0];
+  if (water === 1) return [[0.15, 0.26, 0.2], surfaceFinish.terrain];
   const altitude = (a[1] + b[1] + c[1]) / 3;
   const slope = (Math.max(a[1], b[1], c[1]) - Math.min(a[1], b[1], c[1])) / step;
-  if (altitude > 2100 + Math.min(850, slope * 660)) return [[0.8, 0.865, 0.88], 0];
-  if (altitude > 1720 || slope > 0.6) return [[0.355, 0.36, 0.325], 0];
-  if (altitude > 600) return [[0.163, 0.28, 0.195], 0];
-  return [[0.23, 0.355, 0.225], 0];
+  const colour = altitude > 2100 + Math.min(850, slope * 660) ? [0.8, 0.865, 0.88]
+    : altitude > 1720 || slope > 0.6 ? [0.355, 0.36, 0.325]
+      : altitude > 600 ? [0.163, 0.28, 0.195] : [0.23, 0.355, 0.225];
+  return [colour, surfaceFinish.terrain];
 }
 
 export function makeElevationMesh(tile) {

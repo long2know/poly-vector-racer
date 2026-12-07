@@ -72,6 +72,11 @@ Clicking the game logo also returns there. This ends the current run but
 preserves the session's recorded best/ghost where supported. **H / Controls**
 also lets you switch modes directly.
 
+In **Controls & Settings (? / H) → Visual Style**, choose **Polygonal** (the
+default) or **Realistic** without restarting. Realistic adds generated material
+and lighting detail to the same scenery, not photographic Seattle or extra
+downloads. **Graphics Quality** (High fidelity or Balanced) is a separate choice.
+
 **Vehicle Body** in the garage card or Controls selects a cage buggy, wedge GT,
 four-door sedan, hatchback, high-roof delivery van or open-bed pickup. City
 traffic uses distinct body geometries, not just repainted buggies. These compact
@@ -442,7 +447,7 @@ RTX 3070 measured 60 GPU-completed/submitted frames/s while driving at 1440x857.
 That browser run has a 60 Hz callback cadence; 120 FPS display delivery is not
 certified. F3 toggles GPU-completed
 FPS/frame intervals, callback/submission rates, C#/draw CPU costs, available GPU
-timings, pending/skipped submissions, actual resolution, quality and renderer.
+timings, pending/skipped submissions, actual resolution, visual style, quality and renderer.
 These are not physical display-FPS guarantees. High retains soft shadows;
 Balanced uses cheaper hard-edged shadows and lower resolution limits.
 Headless/software-GPU results must not be presented as hardware-accelerated
@@ -701,6 +706,9 @@ Stunts loop, the original bridge tour and city touch layouts.
 `STUNT_BROWSER_FOCUS=stunt-courses node tests/browser/playable.mjs` selects the
 two alternate courses in Chrome, drives their supported loops with keyboard
 input, and checks scoring, the timed gates, pause, Restart and Garage.
+`STUNT_BROWSER_FOCUS=graphics-style STUNT_ENABLE_GPU=1 node tests/browser/playable.mjs`
+checks both styles against rendered pixels in a paused run, separate quality
+settings, handset access, and style carry-over into Flight and mounted worlds.
 `npm run test:stunts` drives both complete alternate circuits with native
 public inputs, including their open gaps, clean landings and all ordered gates.
 `STUNT_BROWSER_FOCUS=original-flight STUNT_REQUIRE_ORIGINAL_FLIGHT=1` requires

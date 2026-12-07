@@ -1,4 +1,4 @@
-import { Geometry } from './engine/graphics.js';
+import { Geometry, surfaceFinish } from './engine/graphics.js';
 import { add, angleMix, cross, lerp3, mix, multiply, normalize, pose, random, scale, sub, transform } from './engine/math.js';
 import { buildCourseScenery } from './course-scenery.js';
 import { buildEv6 } from './ev6-geometry.js';
@@ -96,9 +96,9 @@ function makeLandscape(track) {
   const right = [Math.cos(first.heading), 0, -Math.sin(first.heading)];
   for (let i = 0; i < 4; i++) {
     const p = add(add([first.x, 0, first.z], scale(right, -26 - i * 8)), scale(forward, -18));
-    props.box(add(p, [0, 1.8, 0]), [6, 3.6, 11], i % 2 ? colors.cream : colors.rust);
-    props.box(add(p, [0, 3.8, 0]), [6.8, 0.35, 11.6], colors.dark, 2);
-    props.box(add(p, [0, 1.4, 5.55]), [4.5, 2.8, 0.08], [0.12, 0.17, 0.19], 2);
+    props.box(add(p, [0, 1.8, 0]), [6, 3.6, 11], i % 2 ? colors.cream : colors.rust, surfaceFinish.concrete);
+    props.box(add(p, [0, 3.8, 0]), [6.8, 0.35, 11.6], colors.dark, surfaceFinish.metalRoof);
+    props.box(add(p, [0, 1.4, 5.55]), [4.5, 2.8, 0.08], [0.12, 0.17, 0.19], surfaceFinish.glass);
   }
   return { land, props };
 }
@@ -181,18 +181,18 @@ function makeTrack(track, loop) {
 }
 
 function makeCar(color = colors.orange) {
-  const mesh = new Builder(), dark = colors.dark;
+  const mesh = new Builder(), dark = colors.dark, paint = surfaceFinish.vehiclePaint;
   mesh.box([0, -0.27, 0], [1.32, 0.25, 3.4], dark, 2);
-  mesh.box([0, -0.02, -0.78], [1.45, 0.48, 1.35], color, 2);
+  mesh.box([0, -0.02, -0.78], [1.45, 0.48, 1.35], color, paint);
   const hood = [[-0.64, -0.13, 0.1], [0.64, -0.13, 0.1], [-0.46, -0.10, 1.95], [0.46, -0.10, 1.95],
     [-0.59, 0.39, 0.1], [0.59, 0.39, 0.1], [-0.45, 0.04, 1.95], [0.45, 0.04, 1.95]];
-  mesh.quad(hood[4], hood[6], hood[7], hood[5], color, 2);
-  mesh.quad(hood[0], hood[2], hood[6], hood[4], color, 2);
-  mesh.quad(hood[1], hood[5], hood[7], hood[3], color, 2);
-  mesh.quad(hood[2], hood[3], hood[7], hood[6], [0.65, 0.13, 0.025], 2);
+  mesh.quad(hood[4], hood[6], hood[7], hood[5], color, paint);
+  mesh.quad(hood[0], hood[2], hood[6], hood[4], color, paint);
+  mesh.quad(hood[1], hood[5], hood[7], hood[3], color, paint);
+  mesh.quad(hood[2], hood[3], hood[7], hood[6], [0.65, 0.13, 0.025], paint);
   mesh.quad([-0.07, 0.402, 0.1], [-0.07, 0.055, 1.93], [0.07, 0.055, 1.93], [0.07, 0.402, 0.1], colors.cream);
   for (const side of [-1, 1]) {
-    mesh.box([side * 0.66, 0.1, -0.09], [0.16, 0.54, 0.85], color, 2);
+    mesh.box([side * 0.66, 0.1, -0.09], [0.16, 0.54, 0.85], color, paint);
     mesh.beam([side * 0.5, 0.12, -0.45], [side * 0.56, 1.28, -0.5], 0.035, dark, 2, 8);
     mesh.beam([side * 0.56, 1.28, -0.5], [side * 0.55, 1.27, 0.7], 0.035, dark, 2, 8);
     mesh.beam([side * 0.55, 1.27, 0.7], [side * 0.58, 0.21, 0.88], 0.035, dark, 2, 8);
@@ -237,15 +237,16 @@ export function makeVehicleGeometry(style, color, interior = false) {
   color ??= colors.orange;
   if (style === 'buggy') return makeCar(color);
   const mesh = new Builder(), glass = [0.11, 0.26, 0.3], dark = colors.dark;
+  const { vehiclePaint: paint, glass: glazing } = surfaceFinish;
   if (interior) {
     mesh.box([0, 0.28, 0.55], [1.73, 0.25, 0.6], dark, 2);
-    mesh.box([0, 0.03, 1.35], [1.65, 0.18, 1.2], color, 2);
+    mesh.box([0, 0.03, 1.35], [1.65, 0.18, 1.2], color, paint);
     for (const side of [-1, 1])
       mesh.beam([side * .84, .2, .5], [side * .7, 1.3, .7], .038, dark, 2, 6);
     mesh.beam([-.7, 1.3, .7], [.7, 1.3, .7], .038, dark, 2, 6);
     return mesh;
   }
-  mesh.box([0, -.12, 0], [1.86, .54, 3.8], color, 2);
+  mesh.box([0, -.12, 0], [1.86, .54, 3.8], color, paint);
   mesh.box([0, -.35, 0], [1.68, .14, 3.45], dark, 2);
   const cabin = (front, rear, roofFront, roofRear, roofHeight, width = .77) => {
     const base = .15, roofWidth = width * .88;
@@ -253,43 +254,43 @@ export function makeVehicleGeometry(style, color, interior = false) {
     const c = [width, base, rear], d = [-width, base, rear];
     const e = [-roofWidth, roofHeight, roofFront], f = [roofWidth, roofHeight, roofFront];
     const g = [roofWidth, roofHeight, roofRear], h = [-roofWidth, roofHeight, roofRear];
-    mesh.quad(a, b, f, e, glass, 2);
-    mesh.quad(d, h, g, c, glass, 2);
-    mesh.quad(a, e, h, d, glass, 2);
-    mesh.quad(b, c, g, f, glass, 2);
-    mesh.quad(e, f, g, h, color.map(value => Math.min(1, value * 1.1)), 2);
+    mesh.quad(a, b, f, e, glass, glazing);
+    mesh.quad(d, h, g, c, glass, glazing);
+    mesh.quad(a, e, h, d, glass, glazing);
+    mesh.quad(b, c, g, f, glass, glazing);
+    mesh.quad(e, f, g, h, color.map(value => Math.min(1, value * 1.1)), paint);
     for (const [p, q] of [[a, e], [b, f], [c, g], [d, h], [e, f], [g, h]])
-      mesh.beam(p, q, .026, color, 2, 4);
+      mesh.beam(p, q, .026, color, paint, 4);
     if (style === 'sedan' || style === 'hatch')
       for (const side of [-1, 1]) mesh.beam([side * width, base, -.25],
         [side * roofWidth, roofHeight, -.25], .035, dark, 2, 4);
   };
   if (style === 'coupe') {
     cabin(.85, -1.05, .08, -.65, .73);
-    mesh.quad([-.88, .15, .82], [.88, .15, .82], [.84, -.05, 1.94], [-.84, -.05, 1.94], color, 2);
+    mesh.quad([-.88, .15, .82], [.88, .15, .82], [.84, -.05, 1.94], [-.84, -.05, 1.94], color, paint);
     mesh.box([0, .35, -1.6], [1.85, .09, .25], dark, 2);
     for (const x of [-.65, .65]) mesh.box([x, .24, -1.6], [.07, .2, .12], colors.metal, 2);
   } else if (style === 'sedan') {
     cabin(1.0, -1.25, .35, -.78, 1.0);
-    mesh.box([0, .2, -1.58], [1.77, .12, .58], color, 2);
+    mesh.box([0, .2, -1.58], [1.77, .12, .58], color, paint);
   } else if (style === 'hatch') {
     cabin(.95, -1.7, .23, -1.28, 1.1);
     mesh.box([0, .62, -1.78], [1.65, .08, .18], dark, 2);
   } else if (style === 'van') {
-    mesh.box([0, .74, -.3], [1.84, 1.66, 2.95], color, 2);
+    mesh.box([0, .74, -.3], [1.84, 1.66, 2.95], color, paint);
     cabin(1.65, .4, 1.12, .4, 1.57, .81);
     mesh.box([0, .45, -1.82], [1.65, .018, .04], dark);
     mesh.box([0, .8, -1.84], [.025, 1.35, .04], dark);
-    for (const x of [-.45, .45]) mesh.box([x, .98, -1.85], [.68, .53, .035], glass, 2);
+    for (const x of [-.45, .45]) mesh.box([x, .98, -1.85], [.68, .53, .035], glass, glazing);
     for (const side of [-1, 1]) mesh.box([side * .925, 1.08, -.45], [.02, .38, 1.72], [0.8, .83, .72]);
   } else if (style === 'pickup') {
     cabin(1.02, -.35, .57, -.22, 1.03, .79);
     mesh.box([0, .03, -1.12], [1.53, .12, 1.45], dark, 2);
-    for (const side of [-1, 1]) mesh.box([side * .86, .27, -1.12], [.16, .55, 1.5], color, 2);
-    mesh.box([0, .27, -1.86], [1.76, .55, .13], color, 2);
+    for (const side of [-1, 1]) mesh.box([side * .86, .27, -1.12], [.16, .55, 1.5], color, paint);
+    mesh.box([0, .27, -1.86], [1.76, .55, .13], color, paint);
   }
   for (const side of [-1, 1]) {
-    mesh.box([side * .85, .02, .7], [.16, .15, .27], color, 2);
+    mesh.box([side * .85, .02, .7], [.16, .15, .27], color, paint);
     mesh.box([side * .62, -.01, 1.93], [.36, .14, .04], colors.cream, 4);
     mesh.box([side * .67, .0, -1.94], [.28, .17, .04], [.84, .03, .01], 4);
     mesh.box([side * .64, .1, -.08], [.18, .025, .04], colors.metal, 2);

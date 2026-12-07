@@ -184,6 +184,7 @@ export class WorldAtlasScene extends FlightScene {
       ({ name: point.name, position: [localX(point.x), point.y, point.z - oz] }));
     frame.camera.far = far;
     frame.camera.fogDistance = balanced ? 95000 : 137000;
+    frame.camera.materialOrigin = this.origin;
     frame.camera.mapRoads = this.mapRoads;
     this.flushRetired(budget);
     const milliseconds = Math.max(0, performance.now() - now - transportMilliseconds);
