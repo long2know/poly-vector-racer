@@ -1,4 +1,5 @@
 import { Builder } from './scene.js';
+import { surfaceFinish } from './engine/graphics.js';
 import { add, clamp, cross, lerp3, mix, multiply, normalize, pose, random, scale, sub, transform } from './engine/math.js';
 import { triangulate } from './engine/triangulate.js';
 import { appendWalker, makeServiceCar, makeWalkerRig } from './world-actors.js';
@@ -64,10 +65,11 @@ function makeJet() {
 
 function makeCanopy() {
   const glass = new Builder();
-  glass.quad([-0.65, 0.8, 0], [-0.5, 1.9, 0.2], [-0.38, 1.55, 3], [-0.63, 0.8, 3.3], [0.2, 0.62, 0.7], 2);
-  glass.quad([0.65, 0.8, 0], [0.63, 0.8, 3.3], [0.38, 1.55, 3], [0.5, 1.9, 0.2], [0.2, 0.62, 0.7], 2);
-  glass.quad([-0.5, 1.9, 0.2], [0.5, 1.9, 0.2], [0.38, 1.55, 3], [-0.38, 1.55, 3], [0.24, 0.66, 0.72], 2);
-  glass.quad([-0.38, 1.55, 3], [0.38, 1.55, 3], [0.63, 0.8, 3.3], [-0.63, 0.8, 3.3], [0.2, 0.62, 0.7], 2);
+  const tint = [0.2, 0.62, 0.7], material = surfaceFinish.glass;
+  glass.quad([-0.65, 0.8, 0], [-0.5, 1.9, 0.2], [-0.38, 1.55, 3], [-0.63, 0.8, 3.3], tint, material);
+  glass.quad([0.65, 0.8, 0], [0.63, 0.8, 3.3], [0.38, 1.55, 3], [0.5, 1.9, 0.2], tint, material);
+  glass.quad([-0.5, 1.9, 0.2], [0.5, 1.9, 0.2], [0.38, 1.55, 3], [-0.38, 1.55, 3], [0.24, 0.66, 0.72], material);
+  glass.quad([-0.38, 1.55, 3], [0.38, 1.55, 3], [0.63, 0.8, 3.3], [-0.63, 0.8, 3.3], tint, material);
   return glass;
 }
 
@@ -227,11 +229,11 @@ function makeWorld(world) {
     if (world.geography) continue;
     for (let i = 0; i < 5; i++) {
       const z = -runway.length / 2 + 200 + i * 120;
-      buildings.box([runway.width / 2 + 160, 12, z], [60, 24, 85], [0.35, 0.39, 0.38], 2, frame);
-      buildings.box([runway.width / 2 + 160, 25, z], [66, 2, 91], dark, 2, frame);
+      buildings.box([runway.width / 2 + 160, 12, z], [60, 24, 85], [0.35, 0.39, 0.38], surfaceFinish.metalConcrete, frame);
+      buildings.box([runway.width / 2 + 160, 25, z], [66, 2, 91], dark, surfaceFinish.metalRoof, frame);
     }
-    buildings.box([runway.width / 2 + 105, 22, -200], [16, 44, 16], [0.56, 0.57, 0.49], 2, frame);
-    buildings.box([runway.width / 2 + 105, 47, -200], [28, 10, 28], [0.18, 0.36, 0.4], 2, frame);
+    buildings.box([runway.width / 2 + 105, 22, -200], [16, 44, 16], [0.56, 0.57, 0.49], surfaceFinish.metalConcrete, frame);
+    buildings.box([runway.width / 2 + 105, 47, -200], [28, 10, 28], [0.18, 0.36, 0.4], surfaceFinish.glass, frame);
   }
   const rng = random(198818);
   for (let i = 0; i < 70; i++) {
@@ -241,7 +243,8 @@ function makeWorld(world) {
       Math.abs(z - item.centerZ) < item.length / 2 && item.heading === 0);
     if (!island) continue;
     const height = 10 + rng() * 65, width = 25 + rng() * 50;
-    buildings.box([x, island.height + height / 2, z], [width, height, width], [0.39 + rng() * 0.12, 0.43, 0.39], 2);
+    buildings.box([x, island.height + height / 2, z], [width, height, width],
+      [0.39 + rng() * 0.12, 0.43, 0.39], surfaceFinish.metalConcrete);
   }
   return { sea, ground, buildings };
 }

@@ -1,4 +1,4 @@
-import { Geometry } from './engine/graphics.js';
+import { Geometry, surfaceFinish } from './engine/graphics.js';
 import { clamp, mix } from './engine/math.js';
 import { triangulate } from './engine/triangulate.js';
 import { atlasGrid, wrapAtlasX } from './world-atlas.js';
@@ -56,7 +56,7 @@ export function* makeAtlasGround(tile) {
     vertices[next++] = c[0] * (1 + texture * 1.24);
     vertices[next++] = c[1] * (1 + texture * .78);
     vertices[next++] = c[2] * (1 - texture * .34);
-    vertices[next++] = wet > 0 ? 5 : 0;
+    vertices[next++] = wet > 0 ? 5 : surfaceFinish.terrain;
   };
   yield;
   textureRow(0);
@@ -145,7 +145,7 @@ export function makeAtlasSeam(tile, edge, neighbor) {
     if (Math.abs(start) < 1e-6 && Math.abs(end) < 1e-6) continue;
     const wet = w0 && w1, colour = wet ? w0 === 2 && w1 === 2 ? lake : sea :
       landColour((a[1] + b[1]) / 2, 0, altitudeBands(tile.z + (z0 + z1) / 2));
-    const material = wet ? 5 : 0;
+    const material = wet ? 5 : surfaceFinish.terrain;
     if (start * end < 0) {
       const t = start / (start - end), m = a.map((n, axis) => n + (b[axis] - n) * t);
       mesh.triangle(a, c, m, colour, material);
@@ -650,13 +650,13 @@ function* drawBuilding(mesh, tile, part, entry, limit, sampleAdjacent) {
   const top = crest + entry.height;
   const facadeShade = (_, y) => mix(.78, 1.09, clamp((y - crest) / entry.height, 0, 1));
   const roof = points.map(([x, z]) => [x, top, z]);
-  for (const face of faces) appendTop(mesh, face.map(i => roof[i]), roofColour, 0, limit);
+  for (const face of faces) appendTop(mesh, face.map(i => roof[i]), roofColour, surfaceFinish.roof, limit);
   for (let i = 0; i < points.length && mesh.floatCount + 60 <= limit; i++) {
     yield;
     const next = (i + 1) % points.length, a = roof[i], b = roof[next];
     if (a[0] === b[0] && a[2] === b[2]) continue;
     const [x, , z] = a, [u, , v] = b;
-    mesh.quad([x, base[i] - .5, z], a, b, [u, base[next] - .5, v], walls, 0, facadeShade);
+    mesh.quad([x, base[i] - .5, z], a, b, [u, base[next] - .5, v], walls, surfaceFinish.facade, facadeShade);
   }
   return true;
 }

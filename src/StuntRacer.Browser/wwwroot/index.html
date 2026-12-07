@@ -315,9 +315,15 @@
     <footer class="footer"><span id="track-mode">INSPIRED BY THE AMIGA ORIGINAL / AUTHORED PLAYABLE PROTOTYPE</span><span class="geographic-credit world-credit">Elevation: USGS 3DEP / NOAA NCEI · Coast: Natural Earth · Buildings &amp; Seattle roads: <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a></span><span id="atlas-credits" class="atlas-only world-credit"></span><span id="device-label"><i class="device-dot"></i> KEYBOARD READY</span></footer>
   </main>
 
-  <dialog id="help-dialog">
+  <dialog id="help-dialog" aria-label="Controls and settings">
     <div class="dialog-top"><span class="eyebrow">THE DRIVER'S BRIEFING</span><button id="close-help" aria-label="Close controls">X</button></div>
     <h2>GET A GRIP.</h2>
+    <div class="preferences graphics-preferences">
+      <label>VISUAL STYLE<select id="graphics-style" aria-describedby="graphics-style-help graphics-style-status" disabled><option value="polygonal" selected>Polygonal (default)</option><option value="realistic">Realistic</option></select></label>
+      <label>GRAPHICS QUALITY<select id="graphics-quality"><option value="high">High fidelity</option><option value="balanced">Balanced / lower GPU load</option></select></label>
+    </div>
+    <p id="graphics-style-help">Realistic adds generated surface and lighting detail to the existing scenery, with no extra downloads.</p>
+    <p id="graphics-style-status" role="status"></p>
     <p class="racing-only non-arcade-yard">Keep all four tyres on the ribbon. Brake before a bend, then get back on the power. Use turbo on the straights and carry speed over the crests.</p>
     <div class="arcade-yard-only activity-brief">
       <h3>BLOCK RUSH / NEON YARD</h3>
@@ -414,7 +420,6 @@
     <div class="preferences">
       <label>CONTROLLER LAYOUT<select id="controller-layout"><option value="standard">Standard gamepad</option><option value="joystick">Classic joystick (up/down + fire)</option></select></label>
       <label class="racing-only">VEHICLE BODY / SHARED DRIVING PHYSICS<select id="vehicle-style"></select></label>
-      <label>GRAPHICS<select id="graphics-quality"><option value="high">High fidelity</option><option value="balanced">Balanced / lower GPU load</option></select></label>
       <label class="flight-only authored-flight-only">FLIGHT HANDLING<select id="flight-handling"><option value="assisted">Assisted / bank and hold (default)</option><option value="direct">Direct / full roll authority</option></select></label>
       <label>PHYSICS MODEL<select id="physics-mode" disabled><option value="modern">Modern / responsive (default)</option><option id="classic-option" value="classic" disabled>Classic / Amiga-derived reference</option><option id="flight-original-option" value="flight-original" hidden disabled>Amiga F/A-18 / verified disk data</option></select></label>
       <label>GAME MODE<select id="session-mode" disabled><option value="time-attack">Time attack / best lap</option><option value="race">Head-to-head / AI rival</option><option value="checkpoint-run">Checkpoint run / timed gates</option><option value="free-roam">City Cruise / open-world driving</option><option value="city-blitz">City Blitz / checkpoint rush</option><option value="city-circuit">City Circuit / street race</option><option value="seattle-drive" disabled>Seattle Scenic Drive / offline GPS</option><option value="hard-driving">Hard Drivin' / proving ground</option><option value="stunts">Stunts / loop &amp; jump park</option><option value="arcade-yard">Block Rush / Neon Yard</option><option value="flight">Flight / modern jet</option><option value="flight-training">Flight Training / drone &amp; beacon</option><option value="flight-duel">Air Tag Duel / Amberline Range</option><option value="flight-original" disabled>Flight / Amiga original model</option><option value="flight-world" disabled>World Flight / United States</option><option value="flight-atlas" disabled>World Flight Atlas / Global</option></select></label>

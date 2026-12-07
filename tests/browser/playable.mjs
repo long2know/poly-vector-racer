@@ -6,6 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { verifyArcadeActivities } from './arcade-activities.mjs';
 import { verifyAtlasAutopilot } from './atlas-autopilot.mjs';
 import { verifyFlightTurns } from './flight-turns.mjs';
+import { verifyGraphicsStyle } from './graphics-style.mjs';
 import { verifySeattleDrive } from './seattle-drive.mjs';
 import { verifyStuntCourses } from './stunt-courses.mjs';
 
@@ -17,6 +18,7 @@ const arcadeFocus = focus === 'arcade-activities';
 const stuntCoursesFocus = focus === 'stunt-courses';
 const flightTurnsFocus = focus === 'flight-turns';
 const atlasPilotFocus = focus === 'atlas-autopilot';
+const graphicsStyleFocus = focus === 'graphics-style';
 const artifactRoot = resolve('artifacts/browser');
 await mkdir(artifactRoot, { recursive: true });
 const output = await mkdtemp(resolve(artifactRoot, 'run-'));
@@ -102,9 +104,10 @@ async function releaseTouch(point, remaining) {
 }
 async function key(code, down, keyValue) {
   const value = keyValue ?? (code.startsWith('Key') ? code.slice(3).toLowerCase() : code === 'Space' ? ' ' : code);
+  const virtualKey = { Space: 32, Tab: 9, End: 35, Home: 36 };
   await cdp.call('Input.dispatchKeyEvent', {
     type: down ? 'keyDown' : 'keyUp', code, key: value,
-    windowsVirtualKeyCode: code.startsWith('Key') ? code.charCodeAt(3) : code === 'Space' ? 32 : 0,
+    windowsVirtualKeyCode: code.startsWith('Key') ? code.charCodeAt(3) : virtualKey[code] ?? 0,
   });
 }
 async function tap(code) {
@@ -1310,7 +1313,10 @@ try {
   assert.equal(evidence.initial.runtime, '.NET 10 browser-WASM');
   assert.equal(evidence.initial.vehicleStyle, 'ev6');
   assert.ok(evidence.initial.completedFrames > 0);
-  if (!seattleFocus && !geographicSpeedFocus && !arcadeFocus && !stuntCoursesFocus && !flightTurnsFocus && !atlasPilotFocus && !['flight', 'original-flight', 'experiences', 'stunts', 'hard-driving', 'world-tour', 'geographic-flight',
+  if (graphicsStyleFocus) evidence.graphicsStyle = await verifyGraphicsStyle({
+    evaluate, observe, waitFor, click, touchTap, select, tap, key, driveUntil, setPhone: setFlightPhone, screenshot,
+  });
+  if (!graphicsStyleFocus && !seattleFocus && !geographicSpeedFocus && !arcadeFocus && !stuntCoursesFocus && !flightTurnsFocus && !atlasPilotFocus && !['flight', 'original-flight', 'experiences', 'stunts', 'hard-driving', 'world-tour', 'geographic-flight',
     'world-flight-settings', 'flight-training'].includes(focus)) {
   await tap('F3');
   await waitFor('!document.querySelector("#stats").hidden && /FPS.*GPU-completed/.test(document.querySelector("#stats").textContent)');
@@ -1739,10 +1745,10 @@ try {
     await waitFor('stuntRacer.diagnostics().ready && stuntRacer.diagnostics().compatibility.trackData === "authored"');
   }
   }
-  if (!seattleFocus && !geographicSpeedFocus && !arcadeFocus && !stuntCoursesFocus && !flightTurnsFocus && !atlasPilotFocus && !['flight', 'original-flight', 'geographic-flight', 'world-flight-settings', 'flight-training'].includes(focus)) await verifyDrivingExperiences();
-  if (!seattleFocus && !geographicSpeedFocus && !arcadeFocus && !stuntCoursesFocus && !flightTurnsFocus && !atlasPilotFocus && !['original-flight', 'experiences', 'stunts', 'hard-driving', 'world-tour', 'geographic-flight',
+  if (!graphicsStyleFocus && !seattleFocus && !geographicSpeedFocus && !arcadeFocus && !stuntCoursesFocus && !flightTurnsFocus && !atlasPilotFocus && !['flight', 'original-flight', 'geographic-flight', 'world-flight-settings', 'flight-training'].includes(focus)) await verifyDrivingExperiences();
+  if (!graphicsStyleFocus && !seattleFocus && !geographicSpeedFocus && !arcadeFocus && !stuntCoursesFocus && !flightTurnsFocus && !atlasPilotFocus && !['original-flight', 'experiences', 'stunts', 'hard-driving', 'world-tour', 'geographic-flight',
     'world-flight-settings', 'flight-training'].includes(focus)) await verifyFlight();
-  if (!seattleFocus && !geographicSpeedFocus && !arcadeFocus && !stuntCoursesFocus && !flightTurnsFocus && !atlasPilotFocus && !['experiences', 'stunts', 'hard-driving', 'world-tour', 'geographic-flight', 'world-flight-settings',
+  if (!graphicsStyleFocus && !seattleFocus && !geographicSpeedFocus && !arcadeFocus && !stuntCoursesFocus && !flightTurnsFocus && !atlasPilotFocus && !['experiences', 'stunts', 'hard-driving', 'world-tour', 'geographic-flight', 'world-flight-settings',
     'flight-training'].includes(focus)) await verifyOriginalFlight();
   if (!focus || focus === 'geographic-flight') await verifyGeographicFlight();
   if (!focus || focus === 'flight-training') await verifyFlightTraining();

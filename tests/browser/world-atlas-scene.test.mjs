@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { surfaceFinish } from '../../src/StuntRacer.Browser/wwwroot/engine/graphics.js';
 import { WorldAtlasScene } from '../../src/StuntRacer.Browser/wwwroot/world-atlas-scene.js';
 import { projectLandmarks } from '../../src/StuntRacer.Browser/wwwroot/flight-landmark-labels.js';
 
@@ -133,7 +134,7 @@ test('coastal shelves shade the classified water without changing the dry facets
   const [east, west] = terrainDraws(frame).map(draw => draw.mesh.vertices);
   const cell = 12 * 32 * 60;
   assert.equal(east[cell + 9], 5, 'the two-wet-vertex triangle remains water');
-  assert.equal(east[cell + 39], 0, 'the one-wet-vertex triangle remains dry');
+  assert.equal(east[cell + 39], surfaceFinish.terrain, 'the one-wet-vertex triangle remains dry');
   assert.ok(east[cell + 7] > east[cell + 17] + .1, 'the wet facet greens into the same shoreline corner');
   const colours = (vertices, x) => {
     const result = new Map();

@@ -152,6 +152,7 @@ test('dispose deletes every pending fence and the query without counting them as
   graphics.query = 'query';
   graphics.meshes = new Set();
   graphics.scene = graphics.flightScene = graphics.depth = graphics.sky = { handle: 'program' };
+  gl.getParameter = () => null;
   gl.deleteProgram = gl.deleteTexture = gl.deleteFramebuffer = gl.deleteVertexArray = () => {};
   graphics.dispose();
   graphics.dispose();
@@ -176,6 +177,136 @@ test('quality validation preserves the last valid selection and its shadow alloc
     assert.equal(graphics.quality, 'balanced');
   }
   assert.deepEqual(sizes, [2048, 1024]);
+});
+
+function styleFixture() {
+  const shaders = new Set(), programs = new Set(), arrays = new Set();
+  const fault = { compile: Infinity, link: Infinity, allocation: Infinity };
+  let contextLost = false, currentProgram = null, programCount = 0;
+  const remove = (set, item) => assert.ok(set.delete(item), 'Do not delete an already freed resource');
+  const gl = {
+    VERTEX_SHADER: 35633, FRAGMENT_SHADER: 35632, COMPILE_STATUS: 35713, LINK_STATUS: 35714,
+    CURRENT_PROGRAM: 35725, RENDERER: 7937,
+    getExtension: () => null,
+    getParameter: name => name === gl.CURRENT_PROGRAM ? currentProgram : 'test WebGL2 renderer',
+    isContextLost: () => contextLost,
+    createShader() {
+      if (--fault.allocation === 0) return null;
+      const handle = {};
+      shaders.add(handle);
+      return handle;
+    },
+    shaderSource() {}, compileShader() {},
+    getShaderParameter: () => --fault.compile !== 0,
+    getShaderInfoLog: () => 'injected compile error',
+    deleteShader: handle => remove(shaders, handle),
+    createProgram() {
+      programCount++;
+      const handle = { attached: new Set() };
+      programs.add(handle);
+      return handle;
+    },
+    attachShader: (program, shader) => program.attached.add(shader),
+    detachShader: (program, shader) => remove(program.attached, shader),
+    linkProgram() {},
+    getProgramParameter: () => --fault.link !== 0,
+    getProgramInfoLog: () => 'injected link error',
+    getUniformLocation: (_, name) => name,
+    useProgram: handle => { currentProgram = handle; },
+    deleteProgram: handle => remove(programs, handle),
+    createVertexArray() {
+      const handle = {};
+      arrays.add(handle);
+      return handle;
+    },
+    deleteVertexArray: handle => remove(arrays, handle),
+  };
+  const canvas = new EventTarget();
+  canvas.getContext = name => name === 'webgl2' ? gl : null;
+  return {
+    gl, shaders, programs, arrays, fault, graphics: new Graphics(canvas),
+    get programCount() { return programCount; },
+    loseContext() {
+      contextLost = true;
+      programs.clear(); shaders.clear(); arrays.clear();
+      currentProgram = null;
+      canvas.dispatchEvent(new Event('webglcontextlost'));
+    },
+  };
+}
+
+test('Realistic programs are lazy and released on switch or teardown without replacing shared passes', () => {
+  const fixture = styleFixture(), { gl, shaders, programs, arrays, graphics } = fixture;
+  const baseline = [...programs], sky = graphics.sky, shadowPass = graphics.depth;
+  assert.equal(graphics.style, 'polygonal');
+  assert.throws(() => { graphics.style = 'realistic'; }, TypeError);
+  for (const invalid of ['Realistic', '', null, undefined, Symbol()]) {
+    assert.throws(() => graphics.setStyle(invalid), /Unknown graphics style/);
+    assert.equal(graphics.style, 'polygonal');
+  }
+  graphics.setStyle('polygonal');
+  assert.equal(fixture.programCount, baseline.length);
+  assert.equal(shaders.size, 0);
+  graphics.setQuality = () => assert.fail('Style must not recreate shadows or set quality');
+  graphics.setStyle('realistic');
+  const enhanced = [...programs].filter(handle => !baseline.includes(handle));
+  assert.equal(enhanced.length, 3);
+  assert.equal(graphics.style, 'realistic');
+  assert.equal(graphics.quality, 'high');
+  assert.ok(enhanced.every(handle => handle.attached.size === 0), 'Linked programs should not retain shader objects');
+  graphics.setStyle('realistic');
+  assert.equal(fixture.programCount, baseline.length + enhanced.length);
+  gl.useProgram(enhanced[0]);
+  graphics.setStyle('polygonal');
+  assert.equal(gl.getParameter(gl.CURRENT_PROGRAM), null, 'A retired bound program must be released');
+  assert.deepEqual([...programs], baseline);
+  assert.equal(graphics.sky, sky);
+  assert.equal(graphics.depth, shadowPass);
+  graphics.setStyle('realistic');
+  graphics.dispose();
+  graphics.dispose();
+  assert.equal(programs.size, 0);
+  assert.equal(shaders.size, 0);
+  assert.equal(arrays.size, 0);
+  assert.throws(() => graphics.setStyle('realistic'), /disposed/);
+  assert.throws(() => graphics.mesh({ vertices: [] }), /disposed/);
+});
+
+test('failed Realistic allocation, compilation, or linking leaves Polygonal intact and can be retried', () => {
+  for (const [fail, call, message] of [
+    ['allocation', 6, /sky.*allocate a fragment shader/],
+    ['compile', 4, /logarithmic depth.*injected compile error/],
+    ['link', 3, /sky.*injected link error/],
+  ]) {
+    const { shaders, programs, arrays, fault, graphics } = styleFixture();
+    const baseline = [...programs];
+    fault[fail] = call;
+    assert.throws(() => graphics.setStyle('realistic'), message);
+    assert.equal(graphics.style, 'polygonal');
+    assert.deepEqual([...programs], baseline);
+    assert.equal(shaders.size, 0);
+    assert.equal(arrays.size, 1);
+    graphics.setStyle('realistic');
+    assert.equal(graphics.style, 'realistic');
+    graphics.dispose();
+  }
+});
+
+test('context loss invalidates the Realistic resources and releases JavaScript mesh and receipt references', () => {
+  const { graphics, loseContext } = styleFixture();
+  graphics.setStyle('realistic');
+  graphics.pending.push('lost fence');
+  graphics.query = 'lost query';
+  graphics.meshes.add({ bytes: 24 });
+  graphics.meshBytes = 24;
+  loseContext();
+  assert.equal(graphics.realistic, null);
+  assert.equal(graphics.meshes.size, 0);
+  assert.equal(graphics.meshBytes, 0);
+  assert.equal(graphics.pendingFrames, 0);
+  assert.equal(graphics.query, null);
+  assert.throws(() => graphics.setStyle('polygonal'), /context was lost/);
+  graphics.dispose();
 });
 
 test('compact scenery preserves positions and class IDs with 40% fewer uploaded bytes', () => {
@@ -228,13 +359,13 @@ function expectedPixel(visibility, width, height) {
 }
 
 async function browserFixture(moduleUrl) {
-  const { Graphics, Geometry } = await import(moduleUrl);
+  const { Graphics, Geometry, surfaceFinish } = await import(moduleUrl);
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'position:fixed;left:0;top:0;width:64px;height:64px';
   document.body.append(canvas);
   const graphics = new Graphics(canvas), gl = graphics.gl;
   const camera = { eye: [0, 0, -4], target: [0, 0, 0], up: [0, 1, 0], fov: Math.PI / 3 };
-  const result = { renderer: graphics.device, devicePixelRatio, qualities: [] };
+  const result = { renderer: graphics.device, devicePixelRatio, defaultStyle: graphics.style, qualities: [] };
   let fixtureTexture;
   async function drain() {
     const deadline = performance.now() + 10000;
@@ -358,6 +489,116 @@ async function browserFixture(moduleUrl) {
       sampleSize,
       pixels: await asphaltPixels(false), map: await asphaltPixels(true), rebased: await asphaltPixels(false, 2048), error: gl.getError(),
     };
+
+    const swatches = [
+      { name: 'facade', x: [-6.25, -3.30], color: [.47, .49, .50], material: surfaceFinish.metalFacade, legacy: 2 },
+      { name: 'asphalt', x: [-3.10, -.15], color: [.104, .111, .123], material: 12, legacy: 12 },
+      { name: 'glass', x: [.15, 3.10], color: [.12, .26, .31], material: surfaceFinish.glass, legacy: 2 },
+      { name: 'vehicle paint', x: [3.30, 6.25], color: [.095, .55, .50], material: surfaceFinish.vehiclePaint, legacy: 2 },
+    ];
+    function board(useFinishes) {
+      const geometry = new Geometry();
+      for (const { x: [a, b], color, material, legacy } of swatches)
+        geometry.quad([a, -3, 0], [a, 7, 0], [b, 7, 0], [b, -3, 0], color, useFinishes ? material : legacy);
+      return [{ mesh: graphics.mesh(geometry, true), shadow: false }];
+    }
+    const taggedBoard = board(true), legacyBoard = board(false);
+    const capture = async (draws, view, time = 3) => {
+      if (!graphics.render(draws, view, time)) throw new Error('The drained GPU queue rejected a material frame');
+      const image = new Uint8Array(canvas.width * canvas.height * 4);
+      gl.readPixels(0, 0, canvas.width, canvas.height, gl.RGBA, gl.UNSIGNED_BYTE, image);
+      await drain();
+      return image;
+    };
+    const equals = (first, second) => first.length === second.length && first.every((v, i) => v === second[i]);
+    const materiallyChanged = (first, second, offset) =>
+      [0, 1, 2].some(channel => Math.abs(first[offset + channel] - second[offset + channel]) >= 12);
+    const span = 24 * Math.tan(camera.fov / 2);
+    const boardView = { ...camera, eye: [0, 2, -12], target: [0, 2, 0] };
+    const configs = ['high', 'balanced'].flatMap(quality => [false, true].map(logarithmicDepth => ({
+      quality, view: { ...boardView, logarithmicDepth, far: logarithmicDepth ? 25000 : 2100 },
+    })));
+    const baselines = [];
+    for (const { quality, view } of configs) {
+      graphics.setQuality(quality);
+      const frame = await capture(taggedBoard, view), withoutTags = await capture(legacyBoard, view);
+      baselines.push({ frame, legacyExact: equals(frame, withoutTags) });
+    }
+    graphics.setStyle('realistic');
+    const usedPrograms = new Set();
+    result.styles = [];
+    for (const [i, { quality, view }] of configs.entries()) {
+      graphics.setQuality(quality);
+      const enhanced = await capture(taggedBoard, view);
+      const current = gl.getParameter(gl.CURRENT_PROGRAM);
+      usedPrograms.add(current);
+      const { frame, legacyExact } = baselines[i], width = canvas.width, height = canvas.height;
+      const imageX = x => Math.floor(width * (.5 + x / span));
+      const imageY = y => Math.floor(height * (.5 + (y - 2) / span));
+      const colorAt = (pixels, x, y) => pixels[(imageY(y) * width + imageX(x)) * 4 + 1];
+      const regions = {};
+      for (const { name, x: [a, b] } of [...swatches, { name: 'sky', x: [-6, 6] }]) {
+        let changed = 0, count = 0;
+        const [lowY, highY] = name === 'sky' ? [7.3, 8.6] : [-2.7, 6.7];
+        for (let y = imageY(lowY); y <= imageY(highY); y++) {
+          for (let x = imageX(a + .15); x <= imageX(b - .15); x++) {
+            if (materiallyChanged(frame, enhanced, (y * width + x) * 4)) changed++;
+            count++;
+          }
+        }
+        regions[name] = changed / count;
+      }
+      result.styles.push({
+        quality, logarithmicDepth: view.logarithmicDepth, legacyExact, regions, width,
+        facadeContrast: [frame, enhanced].map(pixels => colorAt(pixels, -5, .15) - colorAt(pixels, -5, 2)),
+        shadowSize: graphics.shadowSize, style: graphics.style,
+        softShadows: gl.getUniform(current, gl.getUniformLocation(current, 'softShadows')),
+        error: gl.getError(),
+      });
+    }
+    graphics.setQuality('balanced');
+    const top = new Geometry();
+    top.quad([-2, 0, -2], [-2, 0, 2], [0, 0, 2], [0, 0, -2], [.065, .235, .29], 5);
+    top.quad([0, 0, -2], [0, 0, 2], [2, 0, 2], [2, 0, -2], [.23, .355, .225], surfaceFinish.terrain);
+    const groundSwatches = graphics.mesh(top, true);
+    const { atlasGrid } = await import(new URL('../world-atlas.js', moduleUrl));
+    const worldCard = (origin, shift, time) => {
+      const model = identity.slice();
+      model[12] = shift;
+      return capture([{ mesh: groundSwatches, shadow: false, model }],
+        { ...roadView, eye: [shift, 3.1, 0], target: [shift, 0, 0], up: [0, 0, 1], materialOrigin: [origin, 0] }, time);
+    };
+    const west = await worldCard(atlasGrid.halfWidth - 2048, 0, 3);
+    const east = await worldCard(-atlasGrid.halfWidth, -2048, 3);
+    const wrongPhase = await worldCard(-atlasGrid.halfWidth + 2048, -2048, 3);
+    const later = await worldCard(atlasGrid.halfWidth - 2048, 0, 5);
+    result.materialPhases = {
+      rebaseDrift: west.reduce((sum, value, i) => sum + Number(Math.abs(value - east[i]) > 2), 0) / west.length,
+      terrainPixels: west.reduce((sum, value, i) => sum + Number(Math.abs(value - wrongPhase[i]) > 4), 0) / west.length,
+      waterPixels: west.reduce((sum, value, i) => sum + Number(Math.abs(value - later[i]) > 4), 0) / west.length,
+      error: gl.getError(),
+    };
+    result.realisticGhost = {
+      base: await read([{ mesh, shadow: false }], roadView),
+      ghost: await read([{ mesh: ghost, shadow: false }], roadView),
+      blended: await read([{ mesh: ghost, opacity: .4, shadow: false }, { mesh, shadow: false }], roadView),
+      occluded: await read([{ mesh: ghost, model: behind, opacity: .4, shadow: false }, { mesh, shadow: false }], roadView),
+      error: gl.getError(),
+    };
+    result.realisticMapRoad = {
+      normal: await read(road[0], roadView),
+      mapped: await read(road[0], { ...roadView, mapRoads: true }),
+    };
+    if (!graphics.render(taggedBoard, boardView, 3)) throw new Error('The drained GPU queue rejected a material frame');
+    graphics.setStyle('polygonal');
+    result.pendingOnSwitch = graphics.pendingFrames;
+    result.realisticProgramsRetired = [...usedPrograms].every(handle => !gl.isProgram(handle));
+    await drain();
+    for (const [i, { quality, view }] of configs.entries()) {
+      graphics.setQuality(quality);
+      result.styles[i].restoredExactly = equals(baselines[i].frame, await capture(taggedBoard, view));
+    }
+
     const { FlightScene } = await import(new URL('../flight-scene.js', moduleUrl));
     canvas.style.width = '640px';
     canvas.style.height = '360px';
@@ -457,7 +698,7 @@ async function browserFixture(moduleUrl) {
   }
 }
 
-test('real WebGL2: queue, shadows, transparency, flight depth and map roads',
+test('real WebGL2: styling, queue, shadows, transparency, flight depth and map roads',
   { skip: process.env.GRAPHICS_BROWSER !== '1', timeout: 60000 }, async () => {
     const base = new URL(process.env.STUNT_URL ?? 'http://127.0.0.1:5188/stunt-car-racer/');
     assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(base.hostname));
@@ -526,7 +767,8 @@ test('real WebGL2: queue, shadows, transparency, flight depth and map roads',
       const response = await call('Runtime.evaluate', {
         expression: `(${browserFixture.toString()})(${JSON.stringify(moduleUrl)})`, awaitPromise: true, returnByValue: true,
       });
-      assert.equal(response.exceptionDetails, undefined, response.result?.description);
+      assert.ok(!response.exceptionDetails,
+        response.exceptionDetails?.exception?.description ?? JSON.stringify(response.exceptionDetails) ?? '');
       assert.deepEqual(interceptionErrors, []);
       const result = response.result.value;
       for (const sample of result.flightGround) {
@@ -597,6 +839,37 @@ test('real WebGL2: queue, shadows, transparency, flight depth and map roads',
       assert.deepEqual(street.pixels, street.map, 'the map palette cannot recolor the ground asphalt material');
       assert.ok(street.pixels.filter((p, i) => Math.abs(p - street.rebased[i]) <= 2).length > street.pixels.length * .98,
         'asphalt aggregate stays fixed when the camera/world origin shifts by 2048 m');
+      assert.equal(result.defaultStyle, 'polygonal');
+      assert.equal(result.realisticProgramsRetired, true);
+      assert.equal(result.pendingOnSwitch, 1, 'A style switch cannot discard an in-flight receipt');
+      for (const sample of result.styles) {
+        const testCase = `${sample.quality}/${sample.logarithmicDepth ? 'log' : 'linear'} depth`;
+        assert.equal(sample.style, 'realistic', testCase);
+        assert.equal(sample.error, 0, testCase);
+        assert.equal(sample.legacyExact, true, `${testCase}: detail tags must render their exact legacy class`);
+        assert.equal(sample.restoredExactly, true, `${testCase}: the entire Polygonal frame must round trip unchanged`);
+        assert.equal(sample.shadowSize, sample.quality === 'high' ? 2048 : 1024, testCase);
+        assert.equal(sample.width, sample.quality === 'high' ? 336 : 192, testCase);
+        assert.equal(Boolean(sample.softShadows), sample.quality === 'high', testCase);
+        for (const [surface, changed] of Object.entries(sample.regions))
+          assert.ok(changed > .34, `${testCase}: ${surface} materially changed only ${changed} of its interior`);
+        assert.ok(sample.facadeContrast[1] > sample.facadeContrast[0] + 12,
+          `${testCase}: a window bay is visibly recessed compared with its original wall: ${sample.facadeContrast}`);
+      }
+      const phases = result.materialPhases;
+      assert.equal(phases.error, 0);
+      assert.ok(phases.rebaseDrift < .012, `material phases drifted across a combined atlas wrap and rebase: ${phases.rebaseDrift}`);
+      assert.ok(phases.terrainPixels > .025, `a different origin phase must actually change terrain detail: ${phases.terrainPixels}`);
+      assert.ok(phases.waterPixels > .008, `fixed-camera water should move with time: ${phases.waterPixels}`);
+      const realisticGhost = result.realisticGhost;
+      assert.equal(realisticGhost.error, 0);
+      assert.deepEqual(realisticGhost.occluded, realisticGhost.base, 'Realistic depth must still occlude the ghost');
+      for (let c = 0; c < 3; c++)
+        assert.ok(Math.abs(realisticGhost.blended[c] - .4 * realisticGhost.ghost[c] - .6 * realisticGhost.base[c]) <= 3,
+          'Realistic shading must not change ghost opacity');
+      assert.ok(result.realisticMapRoad.mapped[2] > result.realisticMapRoad.mapped[0] + 35,
+        `the Realistic map still uses the blue freeway tint: ${result.realisticMapRoad.mapped}`);
+      assert.notDeepEqual(result.realisticMapRoad.mapped, result.realisticMapRoad.normal);
     } finally {
       for (const request of pending.values()) clearTimeout(request.timeout);
       socket?.close();
