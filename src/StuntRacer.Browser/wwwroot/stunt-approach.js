@@ -31,7 +31,7 @@ export function prepareStuntLoop(track) {
     ...[-42, -30, -18, -8, 2, 13, 25].map(offset => ({ s: start + offset, color: colors.entry })),
     ...[-13, 2, 14, 26].map(offset => ({ s: end + offset, color: colors.exit })),
   ];
-  return { start, end, colors, arrows, forward, up: entry.up, width: entry.width, exitWidth: exit.width,
+  return { start, end, deckStart: entry.s, deckEnd: exit.s, colors, arrows, forward, up: entry.up, width: entry.width, exitWidth: exit.width,
     focus: lerp3(xyz(entry), xyz(peak), .48) };
 }
 

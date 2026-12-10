@@ -118,14 +118,15 @@ function loopArrows(mesh, loop, p, q, end) {
 }
 
 function makeTrack(track, loop) {
-  const mesh = new Builder(), { points } = track, count = points.length;
+  const mesh = new Builder(), loopDeck = loop ? new Builder() : null, { points } = track, count = points.length;
   for (let i = 0; i < count; i++) {
     const p = points[i], q = points[(i + 1) % count], w = p.width / 2, qw = q.width / 2;
     if (!p.road || !q.road) continue;
     const end = i + 1 === count ? track.length : q.s;
     const tint = loopEdgeTint(loop, (p.s + end) / 2);
-    mesh.triangle(roadPoint(p, -w), roadPoint(q, -qw), roadPoint(p, w), [0.13, 0.145, 0.145], 1);
-    mesh.triangle(roadPoint(p, w), roadPoint(q, -qw), roadPoint(q, qw), [0.13, 0.145, 0.145], 1);
+    const deck = loop && p.s >= loop.deckStart && end <= loop.deckEnd ? loopDeck : mesh;
+    deck.triangle(roadPoint(p, -w), roadPoint(q, -qw), roadPoint(p, w), [0.13, 0.145, 0.145], 1);
+    deck.triangle(roadPoint(p, w), roadPoint(q, -qw), roadPoint(q, qw), [0.13, 0.145, 0.145], 1);
     for (const side of [-1, 1]) {
       const l = w * side, r = qw * side;
       const stripe = tint ?? (Math.floor(p.s / 4) % 2 ? colors.cream : colors.orange);
@@ -177,7 +178,7 @@ function makeTrack(track, loop) {
   for (let i = -4; i <= 4; i++) {
     mesh.box([i * 1.05, 5.36, -0.34], [0.48, 0.18, 0.03], colors.cream, 4, gate);
   }
-  return mesh;
+  return { road: mesh, loopDeck };
 }
 
 function makeCar(color = colors.orange) {
@@ -365,7 +366,15 @@ export class RaceScene {
     const landscape = geometry ?? makeLandscape(this.track);
     this.land = graphics.mesh(landscape.land);
     this.props = graphics.mesh(landscape.props);
-    this.road = graphics.mesh(geometry ? geometry.road : makeTrack(this.track, this.loop));
+    const { road, loopDeck } = geometry ?? makeTrack(this.track, this.loop);
+    this.road = graphics.mesh(road);
+    if (loopDeck?.vertices.length) {
+      const mesh = graphics.mesh(loopDeck);
+      this.loopDeckDraws = [
+        { mesh, face: 'front', shadow: false },
+        { mesh, face: 'back', opacity: .36, shadow: false },
+      ];
+    }
     const scenery = geometry ? null : buildCourseScenery(new Builder(), this.track);
     this.courseScenery = scenery ? graphics.mesh(scenery) : null;
     this.playerBodies = Object.fromEntries(vehicleStyles.map(style => [style.id, graphics.mesh(makeVehicleGeometry(style.id))]));
@@ -411,6 +420,7 @@ export class RaceScene {
     const draws = [{ mesh: this.land, shadow: false }, { mesh: this.props }, { mesh: this.road },
       { mesh: !ready && mode === 'cockpit' ? this.cockpitBody : this.car, model: body },
       { mesh: this.steering, model: multiply(body, pose([0, 0.49, 0.38], 0, 0.18, -car.steer * 1.1)) }];
+    if (this.loopDeckDraws) draws.push(...this.loopDeckDraws);
     if (this.courseScenery) draws.push({ mesh: this.courseScenery, shadow: false });
     for (let i = 0; i < 4; i++) {
       const side = i % 2 ? 1 : -1, z = i < 2 ? 1.3 : -1.22;

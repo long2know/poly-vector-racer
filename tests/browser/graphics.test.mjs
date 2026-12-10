@@ -456,6 +456,33 @@ async function browserFixture(moduleUrl) {
       opacity: gl.getUniform(graphics.scene.handle, graphics.scene.uniforms.opacity),
       error: gl.getError(),
     };
+    const sampleDeck = async logarithmicDepth => {
+      const outside = { ...camera, logarithmicDepth }, inside = { ...outside, eye: [0, 0, 4] };
+      const opaque = { mesh, shadow: false }, foreground = { mesh: ghost, shadow: false };
+      const faces = [{ ...opaque, face: 'front' }, { ...opaque, face: 'back', opacity: .36 }];
+      const farther = behind.slice(), mirrored = behind.slice();
+      farther[14] += 1;
+      mirrored[0] = -1;
+      const background = { ...foreground, model: farther };
+      // This later translucent quad is CW from outside, and would be lost to leaked culling or deck depth writes.
+      const later = { ...foreground, model: mirrored, opacity: .4 };
+      return {
+        style: graphics.style, logarithmicDepth,
+        background: await read([background], outside),
+        outsideSolid: await read([opaque], outside),
+        outside: await read([...faces, background], outside),
+        foreground: await read([foreground], outside),
+        occluded: await read([...faces, foreground], outside),
+        laterSolid: await read([{ ...later, opacity: 1 }], outside),
+        withLater: await read([...faces, background, later], outside),
+        insideSolid: await read([opaque], inside),
+        inside: await read([...faces, { ...foreground, opacity: .4 }], inside),
+        restored: !gl.isEnabled(gl.CULL_FACE) && gl.getParameter(gl.FRONT_FACE) === gl.CCW
+          && gl.getParameter(gl.CULL_FACE_MODE) === gl.BACK && gl.getParameter(gl.DEPTH_WRITEMASK) && !gl.isEnabled(gl.BLEND),
+        error: gl.getError(),
+      };
+    };
+    result.loopDeck = [await sampleDeck(false), await sampleDeck(true)];
     const roadView = { ...camera, logarithmicDepth: true, far: 25000 }, roadSlice = material => {
       const geometry = new Geometry();
       geometry.quad([-1, -.28, 0], [1, -.28, 0], [1, .28, 0], [-1, .28, 0], [.35, .37, .33], material);
@@ -585,6 +612,7 @@ async function browserFixture(moduleUrl) {
       occluded: await read([{ mesh: ghost, model: behind, opacity: .4, shadow: false }, { mesh, shadow: false }], roadView),
       error: gl.getError(),
     };
+    result.loopDeck.push(await sampleDeck(false), await sampleDeck(true));
     result.realisticMapRoad = {
       normal: await read(road[0], roadView),
       mapped: await read(road[0], { ...roadView, mapRoads: true }),
@@ -824,6 +852,21 @@ test('real WebGL2: styling, queue, shadows, transparency, flight depth and map r
         const expected = alpha.ghost[channel] * 0.4 + alpha.base[channel] * 0.6;
         assert.ok(Math.abs(alpha.blended[channel] - expected) <= 3,
           'ghosts must blend over opaque geometry even when submitted first');
+      }
+      for (const sample of result.loopDeck) {
+        const label = `${sample.style}/${sample.logarithmicDepth ? 'log' : 'linear'} depth`;
+        assert.equal(sample.error, 0, label);
+        assert.ok(sample.restored, `${label}: cull, winding, blend and depth-write state must be restored`);
+        assert.deepEqual(sample.inside, sample.insideSolid, `${label}: the driving side is opaque and hides the replay behind it`);
+        assert.deepEqual(sample.occluded, sample.foreground, `${label}: exterior alpha must respect opaque scene depth`);
+        assert.ok(sample.background.some((value, i) => i < 3 && Math.abs(value - sample.outsideSolid[i]) > 25),
+          `${label}: the background and opaque deck controls must be distinguishable`);
+        for (let i = 0; i < 3; i++) {
+          assert.ok(Math.abs(sample.outside[i] - .36 * sample.outsideSolid[i] - .64 * sample.background[i]) <= 3,
+            `${label}: exterior must reveal the background with exactly one alpha blend; ${JSON.stringify(sample)}`);
+          assert.ok(Math.abs(sample.withLater[i] - .4 * sample.laterSolid[i] - .6 * sample.outside[i]) <= 3,
+            `${label}: a later two-sided transparent draw must survive behind the non-depth-writing deck`);
+        }
       }
       const [freeway, arterial, local, bridge] = result.roadPalette;
       assert.ok(freeway.map[2] > freeway.map[0] + 35, `readable blue freeway: ${freeway.map}`);
