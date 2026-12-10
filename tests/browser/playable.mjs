@@ -1766,6 +1766,7 @@ try {
   });
   if (!focus || stuntCoursesFocus) evidence.stuntCourses = await verifyStuntCourses({
     evaluate, observe, waitFor, driveUntil, select, click, key, tap, screenshot,
+    setPhone: setFlightPhone, touchTap, verifyTouchTargets,
   });
   if (!focus || focus === 'world-flight-settings') await verifyWorldFlightSettings();
   if (geographicSpeedFocus) await verifyWorldFlightSpeed();

@@ -171,6 +171,8 @@ body[data-experience="seattle-drive"] #map-start { opacity: .6; }
 .speed-readout strong { font-size: 92px; font-style: italic; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: -6px; line-height: 1; }
 .speed-readout span { font-size: 9px; color: #e0e5d7; letter-spacing: 1px; }
 .gear { position: absolute; top: -13px; right: 4px; color: #f5ba7b; font-size: 14px; font-style: italic; }
+.gear.manual-gear { font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.gear.shift-up { color: #ffdf97; }
 .rev-bars { display: flex; justify-content: flex-end; gap: 4px; margin-top: 13px; }
 .rev-bars i { width: 15px; height: 5px; background: #d4dfca40; transform: skew(-18deg); }
 .rev-bars i.on { background: #e4e6d7; }
@@ -318,6 +320,7 @@ body[data-touch="on"][data-phase="countdown"] #touch-controls {
 #touch-controls .touch-boost { border-color: #ffab62; color: #ffcf95; }
 #touch-controls .touch-recover { min-height: 44px; width: 92px; font-size: 8px; letter-spacing: 1px; }
 .touch-actions { display: flex; justify-content: flex-end; gap: 6px; width: 100%; }
+#touch-controls .touch-shift { flex: 0 0 48px; padding: 3px; font-size: 8px; }
 #touch-controls .touch-gear { min-height: 44px; width: 68px; font-size: 7px; }
 #touch-controls .touch-hook { min-height: 44px; width: 50px; font-size: 7px; }
 body[data-flight-source="original"] .touch-actions > button { width: 50px !important; min-width: 44px !important; font-size: 6px !important; }

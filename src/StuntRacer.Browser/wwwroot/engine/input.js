@@ -41,6 +41,7 @@ const flightTouches = new Set(['right', 'left', 'throttle-up', 'throttle-down', 
 const actions = { KeyC: 'camera', KeyR: 'recover', KeyP: 'pause', Escape: 'pause',
   KeyM: 'mute', KeyF: 'fullscreen', Enter: 'start', KeyH: 'help', KeyG: 'gear', KeyK: 'hook', KeyV: 'flight-hud',
   KeyT: 'scan', F3: 'stats' };
+const shiftKeys = { KeyQ: 'shift-down', KeyE: 'shift-up' };
 const lookViews = ['rear-left', 'rear', 'rear-right', 'left', 'forward', 'right', 'forward-left', 'forward', 'forward-right'];
 const throttleTrim = { 'throttle-up': 1, 'throttle-down': -1 };
 const boostsOnSlide = control => control === 'throttle' || control === 'throttle-up';
@@ -56,6 +57,7 @@ export class Input {
   touchEnabled = true;
   mode = 'racing';
   scanEnabled = false;
+  manualShifts = false;
   flightHandling = 'assisted';
   flightThrottle = 0;
   pendingTouchTrim = 0;
@@ -86,6 +88,13 @@ export class Input {
       const action = actions[event.code];
       if (action === 'flight-hud' && this.mode !== 'flight') return;
       if (action === 'scan' && (!this.scanEnabled || event.altKey || event.ctrlKey || event.metaKey)) return;
+      const shift = this.mode === 'racing' && this.manualShifts && shiftKeys[event.code];
+      if (shift) {
+        if (event.altKey || event.ctrlKey || event.metaKey) return;
+        event.preventDefault();
+        if (!event.repeat) onAction(shift);
+        return;
+      }
       if (drivingKeys.has(event.code) || action ||
           this.mode === 'flight' && flightKeys.has(event.code)) event.preventDefault();
       this.keys.add(event.code);
@@ -203,8 +212,13 @@ export class Input {
     if (!['racing', 'flight', 'seattle-drive'].includes(mode)) throw new Error(`Unknown input mode: ${mode}`);
     this.mode = mode;
     this.scanEnabled = mode === 'flight' && scanner;
+    this.manualShifts = false;
     this.setFlightThrottle(throttle);
     this.clear();
+  }
+
+  setManualShifts(enabled) {
+    this.manualShifts = Boolean(enabled);
   }
 
   setFlightThrottle(value) {

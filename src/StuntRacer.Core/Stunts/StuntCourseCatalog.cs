@@ -29,7 +29,10 @@ internal static class StuntCourseCatalog
         ProvingGround,
         new(new("hard-switchback", "hard-driving", "Switchback Test Track",
             "Brake for the switchbacks, jump the channel and cross the south timing bridge before the clock runs out.", false),
-            AlternateStuntCourses.Switchback)
+            AlternateStuntCourses.Switchback),
+        new(new("hard-highline", "hard-driving", "Highline Stunt Circuit",
+            "Run beneath the Highline, clear the loop and quarry gap, then race back over your own route on the upper deck.", false),
+            HighlineStuntCourse.Build)
     ];
 
     internal static IReadOnlyList<StuntCourseOption> Options { get; } =

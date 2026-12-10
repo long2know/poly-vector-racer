@@ -12,6 +12,8 @@ namespace StuntRacer.Core.Stunts;
 /// 250 points/five seconds, and invalidates the clean-best recording; earned events remain.
 /// Each feature scores once per run. Restart retains the session-local actual best ghost.
 /// CreateHardDriving selects a separate spatial proving ground with timed ordered checkpoints.
+/// Hard Drivin' alone accepts transmission selection while ready, paused or finished, and manual
+/// shifts during countdown and racing. Recovery and run resets keep the chosen mode.
 /// Garage abandons the current run for ready state without deleting an actual best recording.
 /// </remarks>
 public sealed class StuntParkSession : IGameSession
@@ -19,6 +21,7 @@ public sealed class StuntParkSession : IGameSession
     private readonly StuntCourseOption _option;
     private readonly StuntParkCourse.Course _course;
     private readonly bool _hardDriving;
+    private readonly HardDrivingGearbox? _gearbox;
     private readonly StuntSurface _surface;
     private readonly FixedStepClock _clock = new();
     private readonly ModernLapGhost _ghost = new();
@@ -51,6 +54,7 @@ public sealed class StuntParkSession : IGameSession
         _course = definition.Build();
         _hardDriving = _option.Mode == "hard-driving";
         _trial = _hardDriving ? new(_course) : null;
+        _gearbox = _hardDriving ? new() : null;
         Features = new(_option.Id, _option.Mode, _course.LoopStart, _course.LoopEnd,
             _course.RampEnd, _course.LandingStart);
         _surface = new(_course.Track);
@@ -83,7 +87,7 @@ public sealed class StuntParkSession : IGameSession
                 _lastStunt, _gate, _course.Gates.Length,
                 _gate == _course.Gates.Length ? "Complete" : next.Name, next.S / Track.Length,
                 _success, _cleanRun, _bestTime, _bestScore, _recordedBest, _normalLoad / 9.81,
-                _onRoad ? feature.Hint : null);
+                _onRoad ? feature.Hint : null, _gearbox?.Snapshot(Dot(_velocity, _forward)));
         }
     }
 
@@ -103,7 +107,8 @@ public sealed class StuntParkSession : IGameSession
     public void Command(string command)
     {
         ArgumentNullException.ThrowIfNull(command);
-        switch (command.Trim().ToLowerInvariant())
+        var action = command.Trim().ToLowerInvariant();
+        switch (action)
         {
             case "start":
                 if (_phase is "ready" or "finished")
@@ -136,6 +141,22 @@ public sealed class StuntParkSession : IGameSession
             case "ghost-off":
                 _ghost.Enabled = false;
                 break;
+            case "transmission:auto":
+            case "transmission:manual":
+                if (_gearbox is null)
+                    throw new ArgumentException("Transmission selection is only available in Hard Drivin'.", nameof(command));
+                if (_phase is not ("ready" or "paused" or "finished"))
+                    throw new ArgumentException("Choose the transmission while ready, paused or finished.", nameof(command));
+                _gearbox.SetMode(action == "transmission:manual", Dot(_velocity, _forward));
+                break;
+            case "shift-up":
+            case "shift-down":
+                if (_gearbox is not { IsManual: true })
+                    throw new ArgumentException("Shifting requires Hard Drivin' manual transmission.", nameof(command));
+                if (_phase is not ("countdown" or "racing"))
+                    throw new ArgumentException("Shift during countdown or racing.", nameof(command));
+                _gearbox.Shift(action == "shift-up" ? 1 : -1);
+                break;
             default:
                 throw new ArgumentException($"Unknown stunt-park command: {command}", nameof(command));
         }
@@ -150,6 +171,8 @@ public sealed class StuntParkSession : IGameSession
         if (_phase is not ("countdown" or "racing"))
             return false;
         _previous = Pose();
+        if (_gearbox is { IsManual: true })
+            _gearbox.Step(dt);
         if (_phase == "countdown")
         {
             _countdown = Math.Max(0, _countdown - dt);
@@ -224,18 +247,20 @@ public sealed class StuntParkSession : IGameSession
         _forward = _forward.Rotate(_up, yawRate * dt).OnPlane(_up).Unit;
         var right = Right;
         var sideSpeed = Dot(_velocity, right);
+        var gearing = _gearbox is { IsManual: true }
+            ? _gearbox.DriveFactors(forwardSpeed) : (Throttle: 1d, Boost: 1d);
         var asksBoost = _input.Boost && _input.Throttle > 0.05;
-        _boosting = asksBoost && _boost > 1e-12 && _normalLoad > 1;
+        _boosting = asksBoost && _boost > 1e-12 && _normalLoad > 1 && gearing.Boost > 0;
         var boostFraction = Math.Min(1, _boost / (dt * 0.16));
         if (_boosting)
             _boost = Math.Max(0, _boost - dt * 0.16);
         else if (!asksBoost)
             _boost = Math.Min(1, _boost + dt * 0.045);
-        var drive = _input.Throttle * 8.8 * (1 - 0.5 * _damage);
+        var drive = _input.Throttle * 8.8 * (1 - 0.5 * _damage) * gearing.Throttle;
         if (_input.Brake > 0)
             drive -= _input.Brake * (forwardSpeed > 1 ? 20 : 4.8 * Math.Clamp(1 + forwardSpeed / 9, 0, 1));
         if (_boosting)
-            drive += 10 * boostFraction;
+            drive += 10 * boostFraction * gearing.Boost;
         drive = Math.Clamp(drive, -_normalLoad * 1.7, _normalLoad * 1.7);
         var grip = Math.Min(21, _normalLoad * 1.65);
         var sideForce = Math.Clamp(-sideSpeed * 9, -grip, grip);
@@ -497,6 +522,7 @@ public sealed class StuntParkSession : IGameSession
         _up = road.Normal;
         _forward = road.Along.OnPlane(_up).Unit;
         _velocity = _angularVelocity = default;
+        _gearbox?.ResetGear();
         _onRoad = true;
         _onFloor = _boosting = _loopArmed = _jumpInFlight = _jumpCounted = false;
         _airTime = _floorTime = _steer = 0;

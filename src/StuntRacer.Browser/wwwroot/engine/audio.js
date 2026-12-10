@@ -104,14 +104,16 @@ export class RacingAudio {
     if (!this.context || this.context.state !== 'running') return;
     const now = this.context.currentTime, car = state.player, running = state.phase === 'racing';
     const aircraft = state.flight?.aircraft;
-    const speed = Math.abs(car.speed), gear = Math.min(5, 1 + Math.floor(speed / 12));
+    const transmission = state.stunt?.transmission;
+    const manual = transmission?.mode === 'manual';
+    const speed = Math.abs(car.speed), gear = manual ? transmission.gear : Math.min(5, 1 + Math.floor(speed / 12));
     const power = aircraft?.throttle ?? input.throttle;
-    const rpm = aircraft ? 100 + power * 160 : 35 + (speed % 12) * 4 + power * 18;
+    const pitch = aircraft ? 100 + power * 160 : manual ? 25 + transmission.rpm / 90 : 35 + (speed % 12) * 4 + power * 18;
     for (let i = 0; i < this.oscillators.length; i++) {
-      this.oscillators[i].frequency.setTargetAtTime(rpm * [1, 2, 0.5][i], now, 0.07);
+      this.oscillators[i].frequency.setTargetAtTime(pitch * [1, 2, 0.5][i], now, 0.07);
     }
     this.engineGain.gain.setTargetAtTime(running ? aircraft ? 0.06 + power * 0.12 : 0.13 + power * 0.1 : 0, now, 0.07);
-    this.engineFilter.frequency.setTargetAtTime(550 + rpm * 13 + power * 600, now, 0.06);
+    this.engineFilter.frequency.setTargetAtTime(550 + pitch * 13 + power * 600, now, 0.06);
     this.wind.gain.gain.setTargetAtTime(running ? clamp(speed / (aircraft ? 180 : 80), 0, 1) ** 2 * 0.25 : 0, now, 0.1);
     this.boost.gain.gain.setTargetAtTime(running && car.boosting ? 0.17 : 0, now, 0.03);
     this.boost.filter.frequency.setTargetAtTime(aircraft ? 1400 : 700, now, 0.1);
