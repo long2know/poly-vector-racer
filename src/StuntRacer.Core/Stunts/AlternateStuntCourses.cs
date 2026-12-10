@@ -106,7 +106,7 @@ internal static class AlternateStuntCourses
             "Switchback Test Track — authored Hard Drivin' timed challenge", w, checkpointSlack: 2, checkpointPace: 33);
     }
 
-    private static (double Start, double End) Loop(Builder b, double radius, double offset, double width, string name)
+    internal static (double Start, double End) Loop(Builder b, double radius, double offset, double width, string name)
     {
         var origin = b.Center;
         var start = b.Distance;
@@ -120,7 +120,7 @@ internal static class AlternateStuntCourses
         return (start, b.Distance);
     }
 
-    private static void Bridge(Builder b, double heading, double width, double climb, double deck,
+    internal static void Bridge(Builder b, double heading, double width, double climb, double deck,
         double rise, double deckWidth, string name, string hint)
     {
         var origin = b.Center;
@@ -138,7 +138,7 @@ internal static class AlternateStuntCourses
             right, heading, deckWidth + (width - deckWidth) * Smooth(t), true));
     }
 
-    private static (double RampEnd, double LandingStart, double LandingEnd) Jump(Builder b, double heading,
+    internal static (double RampEnd, double LandingStart, double LandingEnd) Jump(Builder b, double heading,
         double width, double ramp, double gap, double runway, double descent, double slope, string jumpHint, string landingHint)
     {
         var origin = b.Center;

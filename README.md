@@ -36,7 +36,9 @@ sessions, not just alternate labels for Foundry Heights:
   Track** puts a right-right-left turn sequence before its eastbound 24-metre
   channel gap, then sends you across a narrow south timing bridge. Its nine gates
   share a tighter clock: clear the loop and jump and pass every gate before time
-  runs out.
+  runs out. **Highline Stunt Circuit** is an original figure-eight course:
+  blast under the Highline, run the full vertical loop and leap a 26-metre
+  quarry gap, then climb to cross 18 metres over your own start lane.
 - **Stunts** opens **Skyline Loop Park**: a vertical loop, banked turns, a
   precision bridge and a 16-metre gap. On **Reservoir Run**, bank left along the
   dam, jump the 18-metre spillway gap, then take the dogleg to the elevated
@@ -56,6 +58,13 @@ into the loop; **Space** gives optional boost. On the alternates, the HUD calls
 out bends and target speeds. Brake before the turns and straighten the car
 before the ramp. Restart and Garage keep the selected course; switching courses
 starts a fresh session with its own score, clock and recording.
+
+In Hard Drivin', **Controls & Settings → Transmission** offers an optional
+four-speed **Manual** mode. **Automatic** is the default. While driving in
+Manual, press **Q** to downshift and **E** to upshift, or tap **GEAR −** and
+**GEAR +** with touch controls. The HUD shows the actual gear and RPM and
+prompts you to shift up. The choice carries across Hard Drivin' courses until
+you reload; restarting, returning to the Garage or switching courses resets the gear.
 
 The original **Checkpoint Run** remains available on the racing circuits:
 pass the lime-green gates in order for time bonuses, finish before time expires,
@@ -704,12 +713,14 @@ bash scripts/dotnet.sh run --project tests/StuntRacer.SeattleDriveChecks -c Rele
 city traffic/walkers, street races, proving-ground gates, a genuinely driven
 Stunts loop, the original bridge tour and city touch layouts.
 `STUNT_BROWSER_FOCUS=stunt-courses node tests/browser/playable.mjs` selects the
-two alternate courses in Chrome, drives their supported loops with keyboard
-input, and checks scoring, the timed gates, pause, Restart and Garage.
+three alternate courses in Chrome, drives their supported loops with keyboard
+input, and checks scoring, timed gates, pause, Restart and Garage. It also
+switches Highline to Manual in a paused run, checks keyboard and touch shifting,
+and verifies that the choice follows Hard Drivin' courses only.
 `STUNT_BROWSER_FOCUS=graphics-style STUNT_ENABLE_GPU=1 node tests/browser/playable.mjs`
 checks both styles against rendered pixels in a paused run, separate quality
 settings, handset access, and style carry-over into Flight and mounted worlds.
-`npm run test:stunts` drives both complete alternate circuits with native
+`npm run test:stunts` drives all three complete alternate circuits with native
 public inputs, including their open gaps, clean landings and all ordered gates.
 `STUNT_BROWSER_FOCUS=original-flight STUNT_REQUIRE_ORIGINAL_FLIGHT=1` requires
 the original runway/carrier/touch flow. Configure the external package or set
@@ -773,6 +784,6 @@ implementation, vehicle/environment art and synthesized sounds are newly
 authored. Reference layouts/tables, when configured, retain their separate
 provenance and distribution limits. Checkpoint trials and best-lap ghosts are
 independently authored inspired features, not imported Hard Drivin' or Stunts
-engines. All four Stunts and Hard Drivin' courses have authored physical loops
+engines. All five Stunts and Hard Drivin' courses have authored physical loops
 and jumps. A Stunts editor and original replay-file compatibility are not
 implemented. The Hard Drivin' ST source is not part of this implementation.

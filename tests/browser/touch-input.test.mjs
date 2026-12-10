@@ -126,6 +126,32 @@ test('only training captures scan keys and right-stick clicks, once per press', 
   });
 });
 
+test('manual gear keys are discrete driving actions that preserve pedals and flight rudder', () => {
+  withTouch((input, _buttons, _pad, _thumb, { actions }) => {
+    const key = (code, properties) => window.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }),
+      { code, ...properties }));
+    assert.equal(key('KeyE'), true, 'automatic driving must not capture E');
+    input.setManualShifts(true);
+    key('KeyW');
+    key('KeyD');
+    assert.equal(key('KeyQ', { ctrlKey: true }), true, 'modifier shortcuts belong to the browser');
+    assert.equal(key('KeyE'), false);
+    assert.equal(key('KeyE', { repeat: true }), false);
+    assert.equal(key('KeyQ'), false);
+    assert.deepEqual(actions, [['shift-up'], ['shift-down']], 'hold/repeat must not run through multiple gears');
+    assert.deepEqual(input.sample(), { steer: 1, throttle: 1, brake: 0, boost: false });
+
+    input.setMode('flight');
+    assert.equal(key('KeyQ'), false);
+    assert.equal(input.sample().yaw, -1, 'Q must still command left rudder in flight');
+    assert.equal(key('KeyE'), false);
+    assert.equal(input.sample().yaw, 1, 'E must still command right rudder in flight');
+    assert.deepEqual(actions, [['shift-up'], ['shift-down']], 'flight must not issue shift actions');
+    input.setMode('racing');
+    assert.equal(key('KeyQ'), true, 'changing mode clears the manual shift binding');
+  });
+});
+
 test('two thumbs can steer and accelerate, with slide-up turbo and independent release', () => {
   withTouch((input, buttons, pad) => {
     pointer(pad, 'pointerdown', 1, 15, 20);

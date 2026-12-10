@@ -28,10 +28,13 @@ internal static class Program
             ("Hard timeout / countdown and driving pause / frozen finish", HardTimeout),
             ("Hard chronological checkpoint bonus / late-gate rejection / recovery penalty", HardDeadlines),
             ("Hard 60 / 120 / 144 Hz timed physics independence", HardSchedules),
+            ("Hard manual gearbox / shift cues and contact", HardDrivingGearboxChecks.Run),
             ("garage ready reset / recorded-best preservation / both spatial modes", Garage),
-            ("two spatial courses per mode / accurate canonical loop and gap stations", AlternateGeometry),
+            ("spatial course catalog / accurate canonical loop and gap stations", AlternateGeometry),
             ("Reservoir Run: public-input loop, spillway jump, bridge and clean finish", () => AlternateCircuit("stunts-reservoir")),
             ("Switchback Test Track: public-input loop, channel jump and timed gate finish", () => AlternateCircuit("hard-switchback")),
+            ("Highline Stunt Circuit: unique grade-separated crossing", HighlineGeometry),
+            ("Highline Stunt Circuit: supported loop, quarry flight and clean timed lap", () => AlternateCircuit("hard-highline")),
             ("Block Rush public-input hits / bounded course / no recovery farming", ArcadeYardChecks.DriveAndRecover),
             ("Block Rush left and right steering wins / continuous finishing pose", ArcadeYardChecks.WinBothBranches),
             ("Block Rush paused clocks / exact timeout / clean restart", ArcadeYardChecks.Lifecycle)
@@ -661,9 +664,13 @@ internal static class Program
     private static void AlternateGeometry()
     {
         var catalog = StuntParkSession.CourseCatalog;
-        Require(catalog.Count == 4 && catalog.Select(c => c.Id).Distinct().Count() == 4 &&
-            catalog.GroupBy(c => c.Mode).All(group => group.Count() == 2 && group.Count(c => c.IsDefault) == 1),
-            "the catalog must provide two distinct courses and one default per mode");
+        Require(catalog.Where(c => c.Mode == "stunts").Select(c => c.Id)
+                .SequenceEqual(["stunts-skyline", "stunts-reservoir"]) &&
+            catalog.Where(c => c.Mode == "hard-driving").Select(c => c.Id)
+                .SequenceEqual(["hard-proving-ground", "hard-switchback", "hard-highline"]) &&
+            catalog.Count == 5 && catalog.Where(c => c.IsDefault).Select(c => c.Id)
+                .SequenceEqual(["stunts-skyline", "hard-proving-ground"]),
+            "the catalog must include every distinct course with both original defaults");
         Throws<ArgumentException>(() => StuntParkSession.CreateCourse("hard-driving"));
 
         foreach (var stock in new[] { new StuntParkSession(), StuntParkSession.CreateHardDriving() })
@@ -695,6 +702,12 @@ internal static class Program
                 track.Points.All(p => p.Road == (p.S <= lip.S || p.S >= landing.S)),
                 $"{entry.Id} loop is not physically separated or gap metadata does not match the strip");
             Near(landing.Y, lip.Y, 1e-10, $"{entry.Id} takeoff lip and landing elevation do not agree");
+            if (entry.Id == "hard-highline")
+            {
+                Near(landing.S - lip.S, 26, 1e-8, "Highline authored gap length");
+                Require(landing.Z < lip.Z - 25, "Highline gap must point south on the quarry leg");
+                continue;
+            }
             Near(landing.S - lip.S, hard ? 24 : 18, 1e-8, $"{entry.Id} authored gap length");
             Require(hard ? landing.X > lip.X + 20 : landing.Z < lip.Z - 16,
                 $"{entry.Id} gap points along the wrong route leg");
@@ -705,12 +718,70 @@ internal static class Program
         }
     }
 
+    private static void HighlineGeometry()
+    {
+        var game = StuntParkSession.CreateCourse("hard-highline");
+        var track = game.Track;
+        var points = track.Points;
+        var crossings = new List<(double Lower, double Upper)>();
+        const double eps = 1e-8;
+        for (var i = 0; i < points.Length - 2; i++)
+        {
+            var a = points[i];
+            var b = points[i + 1];
+            var rx = b.X - a.X;
+            var rz = b.Z - a.Z;
+            for (var j = i + 2; j < points.Length; j++)
+            {
+                if (i == 0 && j == points.Length - 1) continue; // Neighbors at the start seam.
+                var c = points[j];
+                var d = points[(j + 1) % points.Length];
+                if (Math.Max(a.X, b.X) + eps < Math.Min(c.X, d.X) ||
+                    Math.Max(c.X, d.X) + eps < Math.Min(a.X, b.X) ||
+                    Math.Max(a.Z, b.Z) + eps < Math.Min(c.Z, d.Z) ||
+                    Math.Max(c.Z, d.Z) + eps < Math.Min(a.Z, b.Z)) continue;
+                var sx = d.X - c.X;
+                var sz = d.Z - c.Z;
+                var determinant = rx * sz - rz * sx;
+                if (Math.Abs(determinant) < eps) continue; // The vertical loop doubles back in projection.
+                var x = c.X - a.X;
+                var z = c.Z - a.Z;
+                var t = (x * sz - z * sx) / determinant;
+                var u = (x * rz - z * rx) / determinant;
+                if (t is > eps and <= 1 + eps && u is > eps and <= 1 + eps)
+                    crossings.Add((a.S + (b.S - a.S) * t, c.S + ((j + 1 == points.Length ? track.Length : d.S) - c.S) * u));
+            }
+        }
+        Require(crossings.Count == 1, $"expected one transverse plan crossing, found {crossings.Count}");
+        var (lower, upper) = crossings[0];
+        var low = track.AtDistance(lower);
+        var high = track.AtDistance(upper);
+        Require(lower < game.Features.LoopStart && upper > game.Features.LandingStart && low.Road && high.Road &&
+            high.Y - low.Y > 15 && Math.Abs(Math.Cos(high.Heading - low.Heading)) < 0.1 &&
+            points.Any(p => p.Bank > 0.35) && points.Any(p => p.Bank < -0.35),
+            "need two traversable grade-separated levels and left and right banking");
+        Console.WriteLine($"  one transverse crossing at ({low.X:F1}, {low.Z:F1}); " +
+            $"decks {low.Y:F1}m and {high.Y:F1}m high, stations {lower:F1}m and {upper:F1}m");
+    }
+
     private static void AlternateCircuit(string id)
     {
         var game = StuntParkSession.CreateCourse(id);
         var hard = game.Features.Mode == "hard-driving";
+        var highline = id == "hard-highline";
         var jumpSpeed = hard ? 33d : 29;
-        var driver = new ParkDriver(game.Track, jumpSpeed, feature => feature switch
+        var driver = new ParkDriver(game.Track, jumpSpeed, feature => highline ? feature switch
+        {
+            "Lower runway" or "Loop approach" => 41,
+            "Highline loop" => 42,
+            "Loop runout" or "Rim banking" or "Quarry banking" or "Landing runway" or "Lift bend" or
+                "East approach" or "East banking" or "South approach" or "South banking" or "Home approach" or
+                "Home banking" => 28,
+            "Rim traverse" => 30,
+            "Quarry runway" or "Bridge climb" or "Highline overpass" or "Bridge descent" => 33,
+            "East terrace" or "Home sprint" or "Finish straight" => 35,
+            _ => null
+        } : feature switch
         {
             "Dam bend" or "Dam straight" or "Spillway bend" or "Spillway return" or
                 "Dogleg right" or "Dogleg straight" or "Dogleg left" or "Home bend" => 21,
@@ -731,7 +802,12 @@ internal static class Program
         var gapTicks = 0;
         var gapDistance = 0d;
         var passedGates = 0;
+        var drivenUnder = false;
+        var drivenOver = false;
+        var loopRotation = 0d;
+        var crownSpeed = 0d;
         CarSnapshot? takeoff = null;
+        CarSnapshot? touchdown = null;
         for (var i = 0; i < 14_400 && game.Snapshot.Phase == "racing"; i++)
         {
             var previous = game.Snapshot;
@@ -751,6 +827,8 @@ internal static class Program
                     Math.Abs(car.X - up.X - center.X) < 1e-7 && Math.Abs(car.Y - up.Y - center.Y) < 1e-7 &&
                     Math.Abs(car.Z - up.Z - center.Z) < 1e-7, $"loop did not track actual supported spatial contact: {State(game)}");
                 inverted |= up.Y < -0.8 && stunt.NormalLoad > 0;
+                loopRotation += car.Pitch - previous.Player.Pitch;
+                if (up.Y < -0.99) crownSpeed = car.Speed;
             }
             if (stunt.Feature == "Gap flight")
             {
@@ -762,8 +840,16 @@ internal static class Program
                 gapDistance = Distance(takeoff, car);
             }
             if (car.Grounded && !previous.Player.Grounded)
+            {
                 Require(station > game.Features.LandingStart + 2.5 && snapshot.Impact == 0,
                     $"car did not land cleanly on the far runway: {State(game)}");
+                touchdown = car;
+            }
+            if (highline && car.Grounded && Math.Abs(car.X) < 1 && Math.Abs(car.Z + 140) < 1)
+            {
+                drivenUnder |= car.Y is > 10 and < 12 && stunt.Feature == "Lower runway";
+                drivenOver |= car.Y is > 28 and < 30 && stunt.Feature == "Highline overpass";
+            }
             if (stunt.GatesPassed != passedGates)
             {
                 Require(stunt.GatesPassed == passedGates + 1, $"skipped a route gate: {State(game)}");
@@ -788,7 +874,12 @@ internal static class Program
             gapTicks > 100 && gapDistance > game.Features.LandingStart - game.Features.RampEnd + 7 &&
             finish.Time is > 45 and < 110,
             $"course did not earn a full, genuine clean finish: {State(game)}");
-        if (hard)
+        if (highline)
+            Require(drivenUnder && drivenOver && loopRotation is > 6.1 and < 6.4 && finish.Time is > 60 and < 100 &&
+                finish.Trial is { Success: true, TimeRemaining: > 5 and < 25 } highlineClock &&
+                highlineClock.CheckpointsPassed == highlineClock.CheckpointCount && takeoff is not null && touchdown is not null,
+                $"did not drive both decks, the whole loop and the timed finish: {State(game)}");
+        else if (hard)
             Require(finish.Trial is { Success: true, TimeRemaining: > 0 and < 22 } timer &&
                 timer.CheckpointsPassed == timer.CheckpointCount, $"Switchback finish time did not challenge the gate clock: {State(game)}");
         var finished = JsonSerializer.Serialize(new { Snapshot = finish, Challenge = result });
@@ -810,11 +901,14 @@ internal static class Program
             for (var i = 0; i < 100 && game.Snapshot.Phase == "racing"; i++)
                 game.Advance(0.25, Idle);
             Require(game.Snapshot.Trial is { Success: false, CheckpointsPassed: 0, TimeRemaining: 0 },
-                "Switchback can wait out its first gate without losing");
+                $"{id} can wait out its first gate without losing");
         }
         Console.WriteLine($"  {id}: {game.Track.Length:F1}m / {finish.Time:F3}s / {result.Score} pts / " +
             $"{passedGates} gates / {gapTicks * Step:F2}s flight" +
             (hard ? $" / {finish.Trial!.TimeRemaining:F2}s left" : ""));
+        if (highline)
+            Console.WriteLine($"  {game.Track.Points.Length} rows / {crownSpeed * 3.6:F0} km/h at crown / " +
+                $"{takeoff!.Speed * 3.6:F0} km/h at lip / {touchdown!.Speed * 3.6:F0} km/h on landing");
     }
 
     private static StuntParkSession HardStarted()

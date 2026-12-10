@@ -21,6 +21,7 @@ const canvas = $('game'), audio = new RacingAudio(), capture = new GameplayCaptu
 const landmarkLabels = new FlightLandmarkLabels($('flight-landmark-labels'), canvas);
 const drivingCanvasLabel = canvas.getAttribute('aria-label');
 const emptyInput = { steer: 0, throttle: 0, brake: 0, boost: false };
+const manualRedlineRpm = 7200;
 let graphics, scene, input, api, runtime, state, frame, previousTime, failed = false, disposed = false;
 let camera = 'chase', ready = false, toastTimer, starting = false, showStats = false, soundBlocked = false;
 let chaseHud = true;
@@ -49,6 +50,7 @@ let sourcePackageId = null;
 let ghostEnabled = true, lastCheckpoint = 0, checkpointNoticeUntil = 0, checkpointBonus = 0;
 let trackBusy = false;
 let vehicleStyle = DEFAULT_VEHICLE_STYLE;
+let hardTransmission = 'auto';
 const drivingExperiences = {
   'free-roam': { name: 'CITY CRUISE', course: 'Meridian City / free driving', group: 'Open-world city',
     title: 'OWN<br>THE<br><em>STREETS.</em>', description: 'Explore a connected polygon city. Choose your own turns. Traffic, sidewalks, a skyline and a waterfront bridge.' },
@@ -158,6 +160,7 @@ function phaseChanged(preserveView = false) {
   $('hud').hidden = state.phase === 'ready';
   $('pause-panel').hidden = state.phase !== 'paused';
   $('finish-panel').hidden = state.phase !== 'finished';
+  updateTransmissionControls();
   if (preserveView) endViewDrag();
   if (preserveView || flightPlaying() || seattlePlaying()) updateViewControls();
   else resetView();
@@ -254,11 +257,15 @@ function updateHud(dt) {
   text('boost-label', 'TURBO RESERVE');
   text('integrity-label', 'CHASSIS INTEGRITY');
   const car = state.player, speed = Math.abs(car.speed) * 3.6;
+  const transmission = state.stunt?.transmission;
+  const manual = transmission?.mode === 'manual';
   const race = state.race?.mode === 'race';
   $('race-position-box').hidden = !race;
   if (race) text('race-position', `${state.race.position} / ${state.race.participants}`);
   text('speed', String(Math.round(speed)).padStart(3, '0'));
-  text('gear', car.speed < -0.5 ? 'R' : speed < 1 ? 'N' : String(Math.min(5, 1 + Math.floor(Math.abs(car.speed) / 12))));
+  text('gear', manual ? `G${transmission.gear} / ${transmission.rpm} RPM${transmission.shiftUp ? ' / SHIFT UP' : ''}`
+    : car.speed < -0.5 ? 'R' : speed < 1 ? 'N' : String(Math.min(5, 1 + Math.floor(Math.abs(car.speed) / 12))));
+  if (manual) $('gear').classList.toggle('shift-up', transmission.shiftUp);
   text('lap-heading', arcade ? 'BLOCK RUSH SCORE' : trial ? 'GATES' : 'LAP');
   text('time-heading', timeRemaining == null ? 'CURRENT LAP' : 'TIME LEFT');
   text('lap', arcade?.score ?? String(trial ? trial.checkpointsPassed : Math.min(state.lap, state.laps)).padStart(2, '0'));
@@ -271,7 +278,8 @@ function updateHud(dt) {
   $('boost-fill').style.transform = `scaleX(${clamp(car.boost, 0, 1)})`;
   $('integrity-fill').style.transform = `scaleX(${clamp(1 - car.damage, 0, 1)})`;
   $('integrity-fill').style.background = car.damage > 0.6 ? '#ff6335' : '';
-  const rpm = car.speed > 0.2 ? ((Math.abs(car.speed) % 12) / 12 * 8 + activeInput.throttle * 3 + 1) : 0;
+  const rpm = manual ? transmission.rpm / manualRedlineRpm * 12
+    : car.speed > 0.2 ? ((Math.abs(car.speed) % 12) / 12 * 8 + activeInput.throttle * 3 + 1) : 0;
   document.querySelectorAll('.rev-bars i').forEach((bar, i) => bar.classList.toggle('on', i < rpm));
   airTime = !car.grounded && state.phase === 'racing' ? airTime + dt : 0;
   let event = '';
@@ -311,6 +319,18 @@ function updateHud(dt) {
   if (state.city) updateCityHud();
   else if (state.stunt) updateStuntHud();
   else if (state.drive) updateSeattleHud();
+}
+
+function updateTransmissionControls() {
+  const transmission = state.stunt?.transmission;
+  const manual = transmission?.mode === 'manual';
+  const shifting = manual && state.phase === 'racing';
+  $('transmission-setting').hidden = !transmission;
+  $('transmission-mode').value = manual ? 'manual' : 'auto';
+  $('touch-shift-down').hidden = $('touch-shift-up').hidden = !shifting;
+  $('gear').classList.toggle('manual-gear', manual);
+  if (!manual) $('gear').classList.remove('shift-up');
+  input.setManualShifts(shifting);
 }
 
 function updateDrivingTarget(target, arrow = $('route-arrow')) {
@@ -722,7 +742,19 @@ async function action(name, value) {
     return;
   }
   if (!api || !ready || trackBusy) return;
-  if (state.drive && ['seattle-destination', 'seattle-autopilot', 'seattle-cruise-speed'].includes(name)) {
+  if (name === 'transmission') {
+    if (!state.stunt?.transmission || !['ready', 'paused', 'finished'].includes(state.phase) ||
+        !['auto', 'manual'].includes(value)) return;
+    api.Command(`transmission:${value}`);
+    state = JSON.parse(api.Observe());
+    hardTransmission = value;
+    updateTransmissionControls();
+  } else if (name === 'shift-up' || name === 'shift-down') {
+    if (state.phase !== 'racing' || state.stunt?.transmission?.mode !== 'manual') return;
+    api.Command(name);
+    state = JSON.parse(api.Observe());
+    canvas.focus({ preventScroll: true });
+  } else if (state.drive && ['seattle-destination', 'seattle-autopilot', 'seattle-cruise-speed'].includes(name)) {
     if (state.phase !== 'racing') return;
     try {
       api.Command(name === 'seattle-destination' ? value ? `destination:${value}` : 'gps-clear'
@@ -860,6 +892,10 @@ function configureTrack(track) {
   if (!flying && !drive && (!Array.isArray(road.points) || road.points.length < 3)) throw new Error('The C# track definition is invalid.');
   state = JSON.parse(api.Observe());
   compatibility = JSON.parse(api.DescribeCompatibility());
+  if (state.stunt?.mode === 'hard-driving' && hardTransmission === 'manual') {
+    api.Command('transmission:manual');
+    state = JSON.parse(api.Observe());
+  }
   const { training, duel } = state.flight ?? {};
   const scanner = hasScanner(state.flight);
   const original = compatibility.flightSourceActive === true;
@@ -888,6 +924,7 @@ function configureTrack(track) {
   updateFlightHudMode();
   updateSceneryControls();
   input.setMode(flying ? 'flight' : drive ? 'seattle-drive' : 'racing', state.flight?.aircraft.throttle ?? 0, scanner);
+  updateTransmissionControls();
   resetView();
   canvas.setAttribute('aria-label', flying
     ? `3D flight game. A and D bank, Q and E steer the rudder, plus and minus set throttle. Use 5 to center the view.${duel ? ' T scans the nearby glider.' : training ? ' T scans nearby practice props.' : ''} Open Controls for all options.`
@@ -1031,6 +1068,7 @@ function updateModeLabels() {
   text('world-aircraft-brief', world
     ? `${worldAircraft.name} · game speed limit Mach ${worldAircraft.maximumMach}. Change aircraft in the Garage before departure.` : '');
   $('ghost-mode').disabled = !ready || trackBusy || !['time-attack', 'stunts'].includes(mode) || compatibility.sourcePhysicsActive === true;
+  $('transmission-mode').disabled = !ready || trackBusy || mode !== 'hard-driving';
   for (const button of document.querySelectorAll('.experience-picker [data-experience]')) {
     const unavailable = button.dataset.experience === 'seattle-drive' && seattleDriveUnavailable;
     button.disabled = !ready || trackBusy || Boolean(unavailable);
@@ -1688,6 +1726,9 @@ function bind() {
     catch (error) { fail(error); }
   });
   $('flight-handling').addEventListener('change', event => input.setFlightHandling(event.target.value));
+  $('transmission-mode').addEventListener('change', event => { void action('transmission', event.target.value).catch(fail); });
+  on('touch-shift-down', 'shift-down');
+  on('touch-shift-up', 'shift-up');
   const changeGameMode = event => { void selectGameMode(event.target.value); };
   $('game-mode').addEventListener('change', changeGameMode);
   $('session-mode').addEventListener('change', changeGameMode);

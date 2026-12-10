@@ -13,4 +13,8 @@ public sealed record StuntChallengeSnapshot(
     int GatesPassed, int GateCount, string NextGate, double NextGateProgress,
     bool? Success, bool CleanRun, double BestTime, int BestScore, bool RecordedBest,
     double NormalLoad,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DrivingCue = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DrivingCue = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] StuntTransmissionSnapshot? Transmission = null);
+
+/// <summary>Hard Drivin' drive state; gear and engine RPM are zero in automatic.</summary>
+public sealed record StuntTransmissionSnapshot(string Mode, int Gear, int Rpm, bool ShiftUp);
