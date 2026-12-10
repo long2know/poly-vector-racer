@@ -735,10 +735,22 @@ export class Graphics {
       for (const draw of draws) {
         const opacity = draw.opacity ?? 1;
         if ((opacity < 1) !== transparent) continue;
+        const face = draw.face;
+        if (face) {
+          // With +Z forward, the canonical driving face projects clockwise.
+          gl.frontFace(gl.CW);
+          gl.cullFace(face === 'front' ? gl.BACK : gl.FRONT);
+          gl.enable(gl.CULL_FACE);
+        }
         gl.uniform1f(u.opacity, opacity);
         gl.uniformMatrix4fv(u.model, false, draw.model ?? identity());
         gl.bindVertexArray(draw.mesh.vao);
         gl.drawArrays(gl.TRIANGLES, 0, draw.mesh.count);
+        if (face) {
+          gl.disable(gl.CULL_FACE);
+          gl.cullFace(gl.BACK);
+          gl.frontFace(gl.CCW);
+        }
       }
     }
     gl.depthMask(true);

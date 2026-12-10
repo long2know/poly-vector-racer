@@ -63,13 +63,19 @@ function project(camera, point) {
   return [x / (z * tan * 1440 / 857), y / (z * tan), z];
 }
 
-function strips(track) {
+function strips(track, includes = () => true) {
   return track.edges.slice(0, -1).flatMap((edge, i) => {
-    if (!track.points[i + 1].road) return [];
+    if (!track.points[i + 1].road || !includes(track.points[i].s, track.points[i + 1].s)) return [];
     const [a, b, c, d] = [edge.left, edge.right, track.edges[i + 1].left, track.edges[i + 1].right].map(xyz);
     return [[a, c, b], [b, c, d]];
   });
 }
+
+function vertexRows(mesh) {
+  return Array.from({ length: mesh.vertices.length / 10 }, (_, i) => mesh.vertices.slice(i * 10, i * 10 + 10));
+}
+
+const asphalt = mesh => vertexRows(mesh).filter(v => v[9] === 1).map(v => v.slice(0, 3));
 
 function crosses(road, from, to) {
   const ray = sub(to, from);
@@ -171,16 +177,30 @@ test('stock Stunts and Hard Drivin chase frames reveal the ring and keep the sco
   }
 });
 
-test('stunt loop trim and arrows follow canonical front faces over both slopes and the inverted crown', () => {
+test('stunt loop draws both sides of one canonical arc and leaves its trim and flat road opaque', () => {
   for (const mode of modes) {
     const track = loopTrack(mode), scene = new RaceScene(graphics, track);
     assert.ok(scene.courseScenery, `${mode} alternate display names must not suppress scenery`);
     const { loopStart: start, loopEnd: end } = track.course;
-    const vertices = [];
-    for (let i = 0; i < scene.road.vertices.length; i += 10) vertices.push(scene.road.vertices.slice(i, i + 10));
-    assert.deepEqual(vertices.filter(v => v[9] === 1).map(v => v.slice(0, 3)), strips(track).flat(),
-      `${mode}: paint and structure must not move the canonical road triangles`);
+    const onArc = (from, to) => from >= start && to <= end;
+    const { draws } = scene.update(driveState(track, start - 22), 0);
+    const translucent = draws.filter(draw => draw.opacity < 1);
+    assert.equal(translucent.length, 1, `${mode}: only the arc exterior blends`);
+    const [{ mesh: deck }] = translucent;
+    assert.deepEqual(draws.filter(draw => draw.mesh === deck).map(({ face, opacity = 1, shadow }) => [face, opacity, shadow]),
+      [['front', 1, false], ['back', .36, false]], `${mode}: opposite sides of the same slab, neither casting a solid shadow`);
+    assert.deepEqual(vertexRows(deck).map(v => v.slice(0, 3)), strips(track, onArc).flat(),
+      `${mode}: split only the exact canonical arc triangles, without duplicate faces or shifted edges`);
+    assert.deepEqual(asphalt(scene.road), strips(track, (from, to) => !onArc(from, to)).flat(),
+      `${mode}: the runway and runout meet the arc at their original edges`);
+    const road = draws.find(draw => draw.mesh === scene.road);
+    assert.ok(road && road.opacity === undefined && road.face === undefined && road.shadow !== false,
+      `${mode}: flat road and trim stay two-sided, opaque and shadowed`);
+    const { draws: next } = scene.update(driveState(track, (start + end) / 2), 0, 'cockpit');
+    assert.deepEqual(next.filter(draw => draw.mesh === deck), draws.filter(draw => draw.mesh === deck),
+      `${mode}: reuse the same deck mesh from inside the loop`);
 
+    const vertices = vertexRows(scene.road);
     for (const fraction of [.25, .5, .75]) {
       const row = track.points.find(point => point.s >= start + (end - start) * fraction);
       const { left, right, up } = section(track, row.s), outward = normalize(sub(right, left));
@@ -202,5 +222,15 @@ test('stunt loop trim and arrows follow canonical front faces over both slopes a
     const first = entryArrows.filter(v => v[2] < entryArrows[0][2] + 5);
     assert.ok(Math.abs(first[0][0] - entry[0]) > Math.abs(first.at(-1)[0] - entry[0]) * 3,
       `${mode}: entry chevron narrows toward the loop, not back toward the player`);
+  }
+});
+
+test('unknown or missing loop metadata keeps the original unpartitioned road', () => {
+  const track = loopTrack('stunts');
+  for (const course of [undefined, { ...track.course, mode: 'unknown' }, { ...track.course, loopEnd: track.course.loopStart }]) {
+    const scene = new RaceScene(graphics, { ...track, course });
+    const { draws } = scene.update(driveState(track, track.course.loopStart - 22), 0);
+    assert.ok(draws.every(draw => draw.face === undefined && draw.opacity === undefined));
+    assert.deepEqual(asphalt(scene.road), strips(track).flat());
   }
 });
