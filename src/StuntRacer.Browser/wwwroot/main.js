@@ -22,6 +22,7 @@ const landmarkLabels = new FlightLandmarkLabels($('flight-landmark-labels'), can
 const drivingCanvasLabel = canvas.getAttribute('aria-label');
 const emptyInput = { steer: 0, throttle: 0, brake: 0, boost: false };
 const manualRedlineRpm = 7200;
+const visualStyleKey = 'poly-vector-racer.visualStyle';
 let graphics, scene, input, api, runtime, state, frame, previousTime, failed = false, disposed = false;
 let camera = 'chase', ready = false, toastTimer, starting = false, showStats = false, soundBlocked = false;
 let chaseHud = true;
@@ -1531,7 +1532,23 @@ async function configureSourceAvailability() {
   }
 }
 
-function reportVisualStyleFailure(style, error) {
+function storedVisualStyle() {
+  try { return localStorage.getItem(visualStyleKey); }
+  catch { return null; }
+}
+
+function updateStoredVisualStyle(previous, style) {
+  try {
+    // Another tab may have made a newer choice during warmup.
+    if (localStorage.getItem(visualStyleKey) !== previous) return;
+    if (style === null) localStorage.removeItem(visualStyleKey);
+    else localStorage.setItem(visualStyleKey, style);
+  } catch { /* Storage may be blocked or full. */ }
+}
+
+function reportVisualStyleFailure(style, error, previous = style) {
+  if (style === 'realistic' && previous === style && graphics.style === 'polygonal')
+    updateStoredVisualStyle(style, null);
   const requested = style === 'realistic' ? 'Realistic' : 'Polygonal';
   const applied = graphics.style === 'realistic' ? 'Realistic' : 'Polygonal';
   const message = `Couldn't apply ${requested} graphics on this device. Using ${applied}.`;
@@ -1541,9 +1558,9 @@ function reportVisualStyleFailure(style, error) {
   if (ready && !$('help-dialog').open) toast(message, 8000);
 }
 
-async function applyVisualStyle(style) {
+async function applyVisualStyle(style, request = {}) {
   const current = graphics, select = $('graphics-style');
-  const request = visualStyleRequest = {};
+  visualStyleRequest = request;
   const isCurrent = () => visualStyleRequest === request && graphics === current && !failed && !disposed;
   const previousStatus = $('graphics-style-status').textContent;
   if (previousStatus && $('toast').textContent === previousStatus) dismissToast();
@@ -1556,12 +1573,16 @@ async function applyVisualStyle(style) {
       await pending;
     }
     if (!isCurrent()) return;
+    if (request.remember && current.style === style) updateStoredVisualStyle(request.previous, current.style);
     select.value = current.style;
     text('graphics-style-status', '');
   } catch (error) {
-    if (isCurrent()) reportVisualStyleFailure(style, error);
+    if (isCurrent()) reportVisualStyleFailure(style, error, request.previous);
   } finally {
-    if (isCurrent()) select.removeAttribute('aria-busy');
+    if (isCurrent()) {
+      visualStyleRequest = undefined;
+      select.removeAttribute('aria-busy');
+    }
   }
 }
 
@@ -1578,7 +1599,7 @@ function replaceTrack(track) {
     graphics = new Graphics(canvas);
     graphics.setQuality(quality);
     configureTrack(track);
-    void applyVisualStyle(style);
+    void applyVisualStyle(style, visualStyleRequest);
     ready = false;
     lastPhase = undefined;
     previousTime = undefined;
@@ -1760,7 +1781,7 @@ function bind() {
   });
   $('graphics-style').addEventListener('change', event => {
     if (!ready || trackBusy || failed) return;
-    void applyVisualStyle(event.target.value);
+    void applyVisualStyle(event.target.value, { remember: true, previous: storedVisualStyle() });
   });
   $('graphics-quality').addEventListener('change', event => {
     try { graphics.setQuality(event.target.value); }
@@ -2185,6 +2206,7 @@ async function boot() {
   const requestedPhysics = new URLSearchParams(location.search).get('physics');
   const track = requestedPhysics === 'classic' ? await loadHostedSource(true) : JSON.parse(api.Initialize());
   configureTrack(track);
+  if (storedVisualStyle() === 'realistic') void applyVisualStyle('realistic');
   globalThis.stuntRacer = Object.freeze({
     observe: () => structuredClone(state),
     track: () => structuredClone(scene.track),
