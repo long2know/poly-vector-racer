@@ -3,9 +3,13 @@ import { existsSync } from 'node:fs';
 import test from 'node:test';
 import { Geometry, Graphics, surfaceFinish } from '../../src/StuntRacer.Browser/wwwroot/engine/graphics.js';
 import { RacerOutdoorRenderer } from '../../src/StuntRacer.Browser/wwwroot/engine/racer-outdoor.js';
+import { createRacerVehicles } from '../../src/StuntRacer.Browser/wwwroot/engine/racer-vehicles.js';
+import { RaceScene } from '../../src/StuntRacer.Browser/wwwroot/scene.js';
+import { ArcadeYardScene } from '../../src/StuntRacer.Browser/wwwroot/arcade-yard-scene.js';
 import { pose } from '../../src/StuntRacer.Browser/wwwroot/engine/math.js';
 import { prepareWorldBuildings } from '../../src/StuntRacer.Browser/wwwroot/world-flight-scene.js';
-import { makeElevationMesh } from '../../src/StuntRacer.Browser/wwwroot/world-terrain.js';
+import { makeElevationMesh, makeElevationSeam } from '../../src/StuntRacer.Browser/wwwroot/world-terrain.js';
+import { makeAtlasGround } from '../../src/StuntRacer.Browser/wwwroot/world-atlas-geometry.js';
 
 const release = new URL('../../src/StuntRacer.Browser/wwwroot/engine/game-engine/outdoor.js', import.meta.url);
 const GE = existsSync(release) ? await import(release) : null;
@@ -15,7 +19,7 @@ const camera = { eye: [0, 10, -1], target: [0, 0, 0], fov: Math.PI / 3, far: 238
 
 // Let the pinned renderer build its actual programs, stopping at the WebGL
 // boundary. The optional browser suite checks the linked uniforms and pixels.
-function fixture(t) {
+function fixture(t, kind = 'flight') {
   const shaders = [];
   const gl = new Proxy({
     getParameter: key => ({ VERSION: 'WebGL 2.0', SCISSOR_BOX: [0, 0, 1, 1], VIEWPORT: [0, 0, 1, 1] })[key] ?? 16,
@@ -32,7 +36,8 @@ function fixture(t) {
   const self = globalThis.self;
   globalThis.self ??= { cancelAnimationFrame() {} };
   try {
-    outdoor.initialize(canvas, 'flight', 'balanced', sourceFor, {
+    outdoor.initialize(canvas, kind, 'balanced', sourceFor, {
+      createVehicles: kind === 'drive' ? createRacerVehicles : undefined,
       createDetail(engine, options) {
         assert.equal(options.sourceFor, sourceFor);
         return { update() {}, replaces: () => false, dispose() {} };
@@ -50,6 +55,68 @@ function fixture(t) {
     outdoor.prepare(draws, view, seconds, { flight: { mode: 'chase' } }, canvas.width, canvas.height);
   return { graphics, outdoor, makeMesh, prepare, shaders };
 }
+
+const driver = { x: 0, y: 1, z: 0, speed: 20, yaw: 0, pitch: 0, roll: 0, steer: .4, grounded: true,
+  suspension: [.5, .5, .5, .5], boost: 0, damage: 0 };
+
+test('inversion lifts the lower hemisphere without moving the key light or losing log-depth contacts', staged, t => {
+  const { graphics, outdoor, shaders } = fixture(t, 'drive');
+  const points = [20, -20, -30].map((z, i) =>
+    ({ x: 0, y: 10, z, s: i * 40, width: 10, heading: 0, bank: 0, road: i < 2 }));
+  const edges = points.map(({ y, z }) => ({ left: { x: -5, y, z }, right: { x: 5, y, z } }));
+  const course = new RaceScene(graphics, { points, edges, isSpatial: true, length: 100 });
+  const { world, renderer, eye, lighting } = outdoor;
+  const fill = world.children.find(o => o.isHemisphereLight), daylight = fill.groundColor.clone();
+  const show = pitch => {
+    const frame = course.update({ player: { ...driver, y: 9, pitch }, phase: 'racing', impact: 0 }, 0);
+    outdoor.prepare(frame.draws, frame.camera, 1, frame.outdoor, 320, 180);
+    return fill.groundColor.g;
+  };
+  const side = show(Math.PI / 2), key = lighting.sun.position.clone().sub(lighting.sun.target.position);
+  const inverted = show(Math.PI);
+  assert.ok(daylight.g < side && side < inverted);
+  assert.ok(key.distanceTo(lighting.sun.position.clone().sub(lighting.sun.target.position)) < 1e-6);
+  const patch = world.getObjectByName('Racer / tyre contact shadows');
+  assert.ok(patch.visible && !patch.material.depthWrite && patch.material.side === GE.FrontSide);
+  renderer.compile(world, eye);
+  const contact = shaders.filter(s => s.source.includes('tyrePatch'));
+  assert.equal(contact.length, 2);
+  assert.ok(contact.every(s => s.source.includes('#define USE_LOGARITHMIC_DEPTH_BUFFER')));
+  assert.match(contact.find(s => s.stage === 'FRAGMENT_SHADER').source, /diffuseColor\.a \*= tyrePatch\.z/);
+  show(0);
+  assert.ok(fill.groundColor.equals(daylight), 'upright drive inherited the loop exposure');
+  let released = 0;
+  for (const item of [patch.material, patch.geometry]) item.addEventListener('dispose', () => released++);
+  graphics.dispose();
+  graphics.dispose();
+  assert.equal(released, 2);
+});
+
+test('Outdoor casts from each moving foam pose even after the native clock freezes, then releases the shadows', staged, t => {
+  const { graphics, outdoor } = fixture(t, 'drive');
+  const prop = { id: 'one', x: 0, z: -1, size: 2.4, color: 'mint' };
+  const scene = new ArcadeYardScene(graphics, { points: [] }, { bounds: { minX: -20, maxX: 20, minZ: -20, maxZ: 20 },
+    groundY: 0, spawn: { x: 0, z: -10 }, props: [prop], lanes: [] });
+  const state = { player: driver, phase: 'finished', tick: 444, impact: 0,
+    arcade: { elapsed: 2.2, props: [{ ...prop, hit: true, hitTick: 240 }] } };
+  const advance = dt => {
+    const frame = scene.update(state, dt);
+    outdoor.renderer.shadowMap.needsUpdate = false;
+    outdoor.prepare(frame.draws, frame.camera, 1, frame.outdoor, 320, 180);
+  };
+  advance(0);
+  const { instances } = outdoor.meshes.records.get(scene.cubes.get(prop.id).foam);
+  assert.equal(instances.length, 8);
+  const poses = instances.map(({ solid }) => solid.matrix.clone());
+  advance(.05);
+  assert.ok(instances.every(({ solid }, i) => solid.castShadow && !solid.matrix.equals(poses[i])));
+  assert.ok(outdoor.renderer.shadowMap.needsUpdate, 'a moving shadow stayed at the previous pose');
+  advance(1);
+  assert.ok(instances.every(({ solid }) => solid.visible && !solid.castShadow), 'fading foam left opaque shadows');
+  assert.ok(outdoor.renderer.shadowMap.needsUpdate);
+  advance(.5);
+  assert.ok(instances.every(({ solid }) => !solid.visible));
+});
 
 test('flight compiles logarithmic depth for streamed terrain and replacement art, not just a capability flag', staged, t => {
   const { outdoor, makeMesh, prepare, shaders } = fixture(t);
@@ -139,6 +206,49 @@ test('map roads switch only route groups; compact geometry, moving water and evi
   assert.equal(outdoor.meshes.records.size, 0);
   assert.equal(graphics.meshSources.size, 0);
   assert.throws(() => prepare(draws), /without a live Racer mesh/);
+});
+
+test('WFT1 and Atlas grade the same shore through mixed facets, including both edges of a streamed tile', staged, t => {
+  const { graphics, outdoor } = fixture(t);
+  const water = Uint8Array.from({ length: 33 * 33 }, (_, i) => i < 16 * 33 ? 2 : 0);
+  const tile = { level: 8, x: 0, z: 0, step: 32, water, heights: new Int16Array(water.length).fill(73) };
+  const atlas = makeAtlasGround(tile);
+  let page;
+  do page = atlas.next(); while (!page.done);
+  const wft = graphics.mesh(makeElevationMesh(tile), true), globe = graphics.mesh(page.value, true);
+  const draws = [{ mesh: wft }, { mesh: globe, model: pose([1024, 0, 0]) }];
+  const frame = { terrain: { visible: [{ mesh: wft, water }] }, flight: { mode: 'chase' } };
+  const sources = draws.map(({ mesh }) => graphics.meshSources.get(mesh).slice(0));
+  outdoor.prepare(draws, camera, 1, frame, 320, 180);
+  const profiles = draws.map(({ mesh }, index) => {
+    const { geometry } = outdoor.meshes.records.get(mesh), { position, uv } = geometry.attributes;
+    assert.equal(geometry.groups.length, 1, 'the same shader spans water and land');
+    assert.deepEqual(graphics.meshSources.get(mesh), sources[index]);
+    const profile = [];
+    for (let i = 0; i < position.count; i++) {
+      const row = -position.getZ(i) / tile.step;
+      const wet = uv.getX(i);
+      if (position.getY(i) !== 73 || (profile[row] ?? wet) !== wet)
+        assert.fail(`wrong elevation or broken shore at vertex ${i}`);
+      profile[row] = wet;
+    }
+    assert.ok(profile[14] > profile[15] && profile[15] > .5 && .5 > profile[16] && profile[16] > profile[17],
+      'a graded shelf should cross the original wet/dry sample pair');
+    return profile;
+  });
+  assert.deepEqual(profiles[0], profiles[1], 'no step between the two render paths');
+});
+
+test('a terrain LOD join keeps its signed elevations but lights as ground on either side', staged, t => {
+  const { graphics, outdoor, prepare } = fixture(t);
+  const tile = { x: 2, z: 0, level: 8, heights: new Int16Array(1089).fill(-3), water: new Uint8Array(1089) };
+  const neighbor = { ...tile, x: 0, level: 7, heights: new Int16Array(1089).fill(5) };
+  const seam = makeElevationSeam(tile, 0, neighbor);
+  const mesh = graphics.mesh(seam, true);
+  prepare([{ mesh }]);
+  const { position, normal } = outdoor.meshes.records.get(mesh).geometry.attributes;
+  assert.deepEqual(new Set(Array.from({ length: position.count }, (_, i) => position.getY(i))), new Set([-3, 5]));
+  assert.ok(normal.array.every((n, i) => i % 3 !== 1 || n > .99), 'dark vertical faces must not outline a tile');
 });
 
 test('a mapped ridge smooths shared dry-corner shading without moving the native terrain samples', staged, t => {

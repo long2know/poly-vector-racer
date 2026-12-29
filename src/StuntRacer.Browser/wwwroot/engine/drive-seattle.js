@@ -1,4 +1,5 @@
 import { lerp3 } from './math.js';
+import { buildJunctions } from './seattle-junctions.js';
 
 function pedestrians(art, stats, high, replaced) {
   const { GE, group } = art, people = new GE.Group();
@@ -40,6 +41,7 @@ function pedestrians(art, stats, high, replaced) {
 export function buildSeattleStreets(art, stats, high) {
   const { GE, group, steel, lens, enamel, stone } = art;
   const replaced = new Set(), show = pedestrians(art, stats, high, replaced);
+  const junctions = buildJunctions(art, stats);
   const lamps = art.stock('sidewalk lanterns', 64, b => {
     b.cylinder(stone, [0, .073, 0], .174, .146, [0, 1, 0], 8, .192);
     b.turned(steel, [0, .146, 0], [0, 1, 0],
@@ -70,14 +72,16 @@ export function buildSeattleStreets(art, stats, high) {
     show(frame);
     const cx = Math.floor(p.x / 64), cz = Math.floor(p.z / 64);
     const key = `${cx}/${cz}/${high}/${!!streetClear}`, radius = high ? 2 : 1;
-    const cells = [];
+    const cells = [], tiles = new Set();
     for (let x = cx - radius; x <= cx + radius; x++) for (let z = cz - radius; z <= cz + radius; z++) {
       const tile = terrain.visualTileAt(x * 64 + 32, z * 64 + 32, 8);
+      if (tile && terrain.visibleSidewalksAt(tile)) tiles.add(tile);
       cells.push(tile && terrain.visibleSidewalksAt(tile)?.cells?.get(`${x}/${z}`));
     }
     if (key === anchor && cells.every((items, i) => items === revisions[i])) return;
     anchor = key;
     revisions = cells;
+    const signals = junctions(terrain, tiles, p, streetClear, high);
     const candidates = [];
     for (const polygon of new Set(cells.flat())) {
       if (!polygon) continue;
@@ -98,6 +102,7 @@ export function buildSeattleStreets(art, stats, high) {
     const posts = [], trees = [], seats = [];
     for (const { x, y, z, yaw } of candidates.sort((a, b) => a.distance - b.distance)) {
       const seed = Math.abs(Math.round(71 * x + 199 * z));
+      if (signals.some(({ elements: e }) => Math.hypot(e[12] - x, e[14] + z) < 4.5)) continue;
       if (posts.length < (high ? 64 : 32)) posts.push(new GE.Matrix4().makeRotationY(yaw).setPosition(x, y, -z));
       if (!streetClear) continue;
       // Pick the open bank, never the pedestrian band or a building. Seat
@@ -118,7 +123,7 @@ export function buildSeattleStreets(art, stats, high) {
     benches(seats);
     plant(trees);
     stats.dressedSegments = posts.length;
-    stats.fixtures = posts.length + seats.length + trees.length;
+    stats.fixtures = posts.length + seats.length + trees.length + signals.length;
     stats.trees = trees.length;
   }
   return { update, replaced };

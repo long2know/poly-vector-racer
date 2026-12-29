@@ -1,9 +1,13 @@
 import { applyLandscape, facadeSheet, shadeElevationTile } from './racer-outdoor-surfaces.js';
+import { applyBuildingFinish, roofCourse, wallCourse } from './mapped-elevations.js';
+import { createMappedFrontages } from './mapped-frontages.js';
+import { applyElevation } from './racer-outdoor-terrain.js';
 
 const mapPalette = [0x2b7acc, 0xf09638, 0xd4dbca];
 const mapRoad = id => (id & 15) >= 6 && (id & 15) <= 11;
 
 function groundProfile(id, role) {
+  if (role === 'elevation') return role;
   const legacy = id & 15, finish = id >> 4;
   if (legacy === 1 || legacy === 12 || mapRoad(id)) return 'asphalt';
   if (legacy === 3 || finish === 1) return 'grass';
@@ -39,7 +43,7 @@ function anchorSurface(material, origin, planar) {
   };
 }
 
-function convertGeometry(GE, data, count, role) {
+function convertGeometry(GE, data, count, role, water) {
   count -= count % 3;
   const compact = data instanceof ArrayBuffer;
   const floats = compact ? new Float32Array(data) : data;
@@ -61,6 +65,8 @@ function convertGeometry(GE, data, count, role) {
   }
   const position = attribute('position', 3), normal = attribute('normal', 3);
   const color = attribute('color', 3), uv = attribute('uv', 2);
+  const courses = (groups.has(32) || groups.has(34) || groups.has(48)) && attribute('courseData', 3);
+  let roof;
   let start = 0, group = 0;
   for (const [material, length] of groups) {
     geometry.addGroup(start, length, group++);
@@ -74,11 +80,18 @@ function convertGeometry(GE, data, count, role) {
     const period = ground ? 1 : (material >> 4) === 5 ? .65 : 2.4;
     // Both triangles in a mapped wall share their first corner. Fit whole
     // window bays to its actual span, including diagonally oriented walls.
-    let wallX, wallZ, top, acrossX, acrossZ;
-    if ((material >> 4) === 2) {
+    let wallX, wallZ, top, acrossX, acrossZ, base, wall;
+    if (material === 48) {
+      const stride = compact ? 6 : 10;
+      roof ??= roofCourse(floats, i * stride, stride);
+    } else roof = null;
+    if (material === 32 || material === 34) {
       const stride = compact ? 6 : 10, a = i * stride, b = a + stride, c = b + stride;
       wallX = floats[a]; wallZ = floats[a + 2];
       top = Math.max(floats[a + 1], floats[b + 1], floats[c + 1]);
+      // World buildings have a 5 m skirt; Atlas embeds only half a metre.
+      base = floats[a + 1] + (material === 34 ? 5 : .5);
+      wall = wallCourse(top, base);
       const end = floats[b] === wallX && floats[b + 2] === wallZ ? c : b;
       const dx = floats[end] - wallX, dz = floats[end + 2] - wallZ;
       const span2 = dx * dx + dz * dz || 1;
@@ -97,8 +110,17 @@ function convertGeometry(GE, data, count, role) {
       position[k * 3] = x; position[k * 3 + 1] = y; position[k * 3 + 2] = z;
       normal[k * 3] = nx; normal[k * 3 + 1] = ny; normal[k * 3 + 2] = nz;
       color[k * 3] = bytes[c] * t; color[k * 3 + 1] = bytes[c + 1] * t; color[k * 3 + 2] = bytes[c + 2] * t;
-      if (top !== undefined) {
-        uv[k * 2] = (x - wallX) * acrossX + (-z - wallZ) * acrossZ;
+      if (roof) {
+        courses[k * 3] = x * roof.u - z * roof.v;
+        courses[k * 3 + 1] = -x * roof.v - z * roof.u;
+        courses[k * 3 + 2] = roof.type;
+        for (let d = 0; d < 3; d++) color[k * 3 + d] *= roof.tint[d];
+      }
+      if (wall) {
+        courses[k * 3] = wall.style;
+        courses[k * 3 + 1] = (y - base) * wall.floors;
+        courses[k * 3 + 2] = top - y;
+        uv[k * 2] = wall.phase + (x - wallX) * acrossX + (-z - wallZ) * acrossZ;
         uv[k * 2 + 1] = (y - top) / (8 * 3.5) + Math.floor(top % 8) / 8;
       } else if (planar) {
         uv[k * 2] = x;
@@ -113,9 +135,20 @@ function convertGeometry(GE, data, count, role) {
       }
     }
   }
-  const dry = groups.get(16);
-  if (compact && dry && count === 32 * 32 * 6 && floats[8] > 0 && floats[12] === floats[8])
-    shadeElevationTile(position, normal, color, starts.get(16) - dry, dry, floats[8]);
+  const wet = groups.get(5) ?? 0;
+  if (compact && role === 'mapped' && (groups.get(16) ?? 0) + wet === count) {
+    const grid = count === 32 * 32 * 6 && floats[8] > 0 && floats[12] === floats[8];
+    const seam = count <= 32 * 6 && normal.every((v, i) => i % 3 !== 1 || v === 0);
+    const end = starts.get(5) ?? 0;
+    if ((grid || seam) && shadeElevationTile(position, normal, color, uv, end - wet, end, grid ? floats[8] : 0, water)) {
+      // A continuous cover field replaces the flat per-triangle material split.
+      role = 'elevation';
+      groups.clear();
+      groups.set(16, count);
+      geometry.clearGroups();
+      geometry.addGroup(0, count, 0);
+    }
+  }
   geometry.computeBoundingSphere();
   const materials = [...groups.keys()];
   return { geometry, materials, role, vehicle: materials.some(material => (material >> 4) === 5),
@@ -205,7 +238,7 @@ export class RacerOutdoorMeshes {
       let roughness = .86, metalness = 0;
       if (ground === 'asphalt') {
         roughness = .79; profile = 'concrete'; strength = .57;
-      } else if (ground === 'grass') {
+      } else if (ground === 'grass' || ground === 'elevation') {
         common.map = this.assets.grass;
         roughness = .93;
       } else if (ground === 'marking') {
@@ -221,17 +254,26 @@ export class RacerOutdoorMeshes {
         profile = 'concrete'; strength = .60;
       } else if (finish === 2) {
         common.map = this.response('facade');
-        roughness = .58; metalness = .10; profile = 'plaster'; strength = .43;
+        roughness = .48; metalness = .15; profile = 'plaster'; strength = .34;
       } else if (legacy === 2) {
         roughness = .48; metalness = .52; profile = 'metal'; strength = .35;
       }
       material = new GE.MeshStandardMaterial({ ...common, roughness, metalness });
     }
     if (profile) GE.applyOutdoorResponse(material, this.response(profile), legacy === 5 ? undefined : this.response('weather'), strength);
-    const planar = ground === 'grass' || legacy === 5;
-    if (planar) applyLandscape(material, this.response('weather'), legacy === 5);
-    else if (ground) GE.applyOutdoorGround(material, this.assets, ground);
-    if (ground || planar) anchorSurface(material, this.origin, planar);
+    if (ground === 'elevation') {
+      anchorSurface(material, this.origin, true);
+      applyElevation(material, this.response('weather'), this.response('tile'), this.assets.sky);
+    } else {
+      const planar = ground === 'grass' || legacy === 5;
+      if (planar) applyLandscape(material, this.response('weather'), legacy === 5);
+      else if (ground) GE.applyOutdoorGround(material, this.assets, ground);
+      if (ground || planar) anchorSurface(material, this.origin, planar);
+    }
+    if (id === 32 || id === 34 || id === 48) {
+      applyBuildingFinish(material, id === 48);
+      this.frontages ??= createMappedFrontages(GE);
+    }
     if (opacity === 1) this.materials.set(key, material);
     return material;
   }
@@ -250,8 +292,9 @@ export class RacerOutdoorMeshes {
       if (!record) {
         const source = this.sourceFor(mesh);
         if (!source) throw new Error('Outdoor received a draw without a live Racer mesh.');
-        const role = mesh === frame?.road ? 'road' : mesh === frame?.land ? 'land' : null;
-        record = convertGeometry(GE, source, mesh.count, role);
+        const role = mesh === frame?.road ? 'road' : mesh === frame?.land ? 'land' : origin ? 'mapped' : null;
+        const water = mesh.count === 32 * 32 * 6 ? frame?.terrain?.visible?.find(tile => tile.mesh === mesh)?.water : null;
+        record = convertGeometry(GE, source, mesh.count, role, water);
         this.records.set(mesh, record);
       }
       const side = face === 'front' ? GE.FrontSide : face === 'back' ? GE.BackSide : GE.DoubleSide;
@@ -318,6 +361,7 @@ export class RacerOutdoorMeshes {
       solid.visible = false;
       if (glass) glass.visible = false;
     }
+    this.frontages?.update(this.records, frame, this.anisotropy);
     this.textures.get('tile')?.offset.set(seconds * .037 % 1, seconds * .061 % 1);
     return shadowChanged;
   }
@@ -343,6 +387,7 @@ export class RacerOutdoorMeshes {
   }
 
   dispose() {
+    this.frontages?.dispose();
     for (const mesh of this.records.keys()) this.release(mesh);
     for (const material of this.materials.values()) material.dispose();
     for (const texture of this.textures.values()) texture.dispose();

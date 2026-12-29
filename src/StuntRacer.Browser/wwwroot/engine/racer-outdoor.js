@@ -85,6 +85,11 @@ export class RacerOutdoorRenderer {
     this.studio = studio;
     this.world.add(studio.root);
     this.lighting = GE.createOutdoorLighting(this.world, this.renderer, { high, assets: this.assets });
+    if (sceneKind === 'drive') {
+      this.fill = this.world.children.find(light => light.isHemisphereLight);
+      this.dayGround = this.fill?.groundColor.clone();
+      this.loopBounce = new GE.Color(2.15, 2.4, 2.75);
+    }
     if (sceneKind === 'flight' || sceneKind === 'drive') this.horizon = joinHorizon(this.world);
     this.meshes = new RacerOutdoorMeshes(GE, studio.root, sourceFor, this.renderer, this.lighting, high, this.assets);
     const options = { studio, root: studio.root, high, lighting: this.lighting, assets: this.assets, sourceFor };
@@ -152,6 +157,13 @@ export class RacerOutdoorRenderer {
     const time = outdoorFrame?.seconds ?? seconds;
     this.fogDistance = camera.fogDistance ?? 920;
     this.lighting.update(eye, this.target, this.fogDistance, time);
+    // Adapt Outdoor's existing lower hemisphere as the deck turns away
+    // from the sun. Keep daylight, its shadow direction and the sky fixed.
+    if (this.fill) {
+      const up = outdoorFrame?.track?.isSpatial ? (outdoorFrame.vehicle?.body?.model?.[5] ?? 1) : 1;
+      const tilt = Math.min(1, Math.max(0, (.5 - up) / 1.5));
+      this.fill.groundColor.copy(this.dayGround).lerp(this.loopBounce, tilt * tilt * (3 - 2 * tilt));
+    }
     this.horizon?.();
     this.vehicle?.update(outdoorFrame, eye);
     this.city?.update(outdoorFrame, eye, this.vehicle?.rearViews?.());

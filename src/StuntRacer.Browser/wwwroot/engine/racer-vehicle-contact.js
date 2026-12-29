@@ -94,45 +94,61 @@ function visitSurface(frame, sourceFor, x, z, visit) {
 // Clip a circular tread section to this triangle in hub coordinates.
 // Maximising road height plus the lower tyre arc also catches a rising
 // ramp before the hub crosses the join; a centre ray misses that contact.
-function section(points, x, radius, slope, base) {
+function section(points, x, radius, slope, base, hit) {
   let lo = -radius, hi = radius;
   for (let i = 0; i < 3; i++) {
     const a = points[i], b = points[(i + 1) % 3], dx = b.x - a.x, dz = b.z - a.z;
     if (Math.abs(dx) < 1e-8) {
-      if (dz * (x - a.x) < -1e-7) return -Infinity;
+      if (dz * (x - a.x) < -1e-7) return;
     } else {
       const z = a.z + dz * (x - a.x) / dx;
       if (dx > 0) hi = Math.min(hi, z);
       else lo = Math.max(lo, z);
     }
-    if (hi < lo) return -Infinity;
+    if (hi < lo) return;
   }
   const z = clamp(radius * slope / Math.sqrt(1 + slope * slope), lo, hi);
-  return base + slope * z + Math.sqrt(Math.max(0, radius * radius - z * z));
+  const y = base + slope * z + Math.sqrt(Math.max(0, radius * radius - z * z));
+  if (y > hit.y) hit.set(x, y, z);
 }
 
-export function createVehicleContact(GE, sourceFor) {
+export function createVehicleContact(GE, sourceFor, shadows) {
   const local = new GE.Matrix4(), up = new GE.Vector3(), axle = new GE.Vector3(), along = new GE.Vector3();
   const points = [new GE.Vector3(), new GE.Vector3(), new GE.Vector3()];
   const edge = new GE.Vector3(), normal = new GE.Vector3();
-  let lift, travel, underbody;
-  function face(data, i, stride, ox, oz) {
+  const deck = new GE.Vector3(), hit = new GE.Vector3();
+  let lift, travel, underbody, receiver, contactZ;
+  function triangle(data, i, stride, ox, oz) {
     for (const p of points) {
       p.set(data[i] + ox, data[i + 1], data[i + 2] + oz).applyMatrix4(local);
       i += stride;
     }
+  }
+  function shade(data, i, stride, ox, oz) {
+    if (data !== receiver) return;
+    triangle(data, i, stride, ox, oz);
+    shadows.face(points);
+  }
+  function face(data, i, stride, ox, oz) {
+    triangle(data, i, stride, ox, oz);
     const [a, b, c] = points;
     normal.subVectors(b, a).cross(edge.subVectors(c, a));
     if (normal.y <= 1e-8) return;
     const dx = -normal.x / normal.y, dz = -normal.z / normal.y;
     const base = a.y - dx * a.x - dz * a.z;
     const width = underbody ? .84 : treadHalfWidth;
-    const amount = Math.max(section(points, 0, underbody ? 0 : treadRadius, dz, base),
-      section(points, -width, underbody ? 0 : tyreRadius, dz, base - width * dx),
-      section(points, width, underbody ? 0 : tyreRadius, dz, base + width * dx));
+    hit.y = -Infinity;
+    section(points, 0, underbody ? 0 : treadRadius, dz, base, hit);
+    section(points, -width, underbody ? 0 : tyreRadius, dz, base - width * dx, hit);
+    section(points, width, underbody ? 0 : tyreRadius, dz, base + width * dx, hit);
     // Refuse the wrong layer at crossings. There is .30 m of droop from
     // ride height and extra bump travel on hard landings and kerbs.
-    if (amount + travel >= -.34 && amount + travel <= .65) lift = Math.max(lift, amount);
+    if (hit.y + travel >= -.34 && hit.y + travel <= .65 && hit.y > lift) {
+      lift = hit.y;
+      receiver = data;
+      deck.set(dx, base, dz);
+      contactZ = hit.z;
+    }
   }
 
   return (frame, wheels) => {
@@ -155,6 +171,10 @@ export function createVehicleContact(GE, sourceFor) {
         travel = 1 - tyreRadius + up.dot(edge.set(m[12] - body[12], y - body[13], -m[14] - body[14]));
         visitSurface(frame, sourceFor, x, z, face);
         if (!Number.isFinite(lift) || (loaded && !player.suspension[i] && lift < 0)) continue;
+        if (shadows && player.suspension?.[i] > 0) {
+          shadows.wheel(local, m, deck, contactZ, player.suspension[i]);
+          visitSurface(frame, sourceFor, x, z, shade);
+        }
         m[12] += up.x * lift;
         m[13] += up.y * lift;
         m[14] -= up.z * lift;
@@ -178,6 +198,8 @@ export function createVehicleContact(GE, sourceFor) {
         bodyLift = lift;
       }
     }
+    receiver = undefined;
+    shadows?.finish();
     return { contacts, bodyLift };
   };
 }

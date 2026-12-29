@@ -122,7 +122,7 @@ function makeFoamPieces() {
   return pieces;
 }
 
-function drawFoam(draws, rig, prop, ground, age) {
+function drawFoam(draws, rig, prop, ground, age, castShadow) {
   const opacity = Math.min(1, (foamSeconds - age) / fadeSeconds);
   const width = rig.size * chunkWidth, size = [width, width, width];
   for (const piece of foamPieces) {
@@ -136,7 +136,7 @@ function drawFoam(draws, rig, prop, ground, age) {
       prop.z + rig.size * (piece.z + piece.vz * drift)], piece.spin * drift, piece.pitch * tilt, piece.roll * tilt, size);
     // Lift is clearance above the deck; add the rotated box's vertical half-extent.
     model[13] += (Math.abs(model[1]) + Math.abs(model[5]) + Math.abs(model[9])) / 2;
-    draws.push({ mesh: rig.foam, model, opacity, shadow: false });
+    draws.push({ mesh: rig.foam, model, opacity, shadow: castShadow && opacity === 1 });
   }
 }
 
@@ -188,7 +188,7 @@ export class ArcadeYardScene extends RaceScene {
       }
     }
     for (const prop of nearby) drawFoam(frame.draws, this.cubes.get(prop.id), prop, y,
-      (elapsedTick - prop.hitTick) / tickRate + this.resultAge);
+      (elapsedTick - prop.hitTick) / tickRate + this.resultAge, this.graphics.renderBackend === 'game-engine');
     return frame;
   }
 

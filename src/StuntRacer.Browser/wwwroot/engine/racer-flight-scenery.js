@@ -143,9 +143,8 @@ function dressStrip(GE, m, surface, authored) {
   return group;
 }
 
-// Fit roof plant and strips of glazing to the *visible* mapped triangles.
-// The owner keeps the terrain and walls. No second map, elevation lookup or
-// retained feature set; a page of fittings dies with its source draw.
+// Fit plant to visible roof triangles, coping to their real outer walls.
+// Do not cover the material's punched windows with a second glazing mesh.
 function fitBuildings(GE, page, source, budget) {
   const { node } = page;
   const compact = source instanceof ArrayBuffer, p = compact ? new Float32Array(source) : source;
@@ -165,18 +164,34 @@ function fitBuildings(GE, page, source, budget) {
     if (tag === surfaceFinish.roof) {
       const ax = p[j] - x, az = p[j + 2] - z, bx = p[k] - x, bz = p[k + 2] - z;
       const det = Math.abs(ax * bz - az * bx);
-      const inset = Math.min(4, det / (3 * Math.max(1, Math.hypot(ax, az), Math.hypot(bx, bz), Math.hypot(ax - bx, az - bz))));
-      if (inset < 1.8) continue;
+      // The smallest altitude / 3 is the centroid's safe radius even for a
+      // narrow triangle at the edge of a concave rooftop or courtyard.
+      const inset = Math.min(9, det / (3 * Math.max(1, Math.hypot(ax, az), Math.hypot(bx, bz), Math.hypot(ax - bx, az - bz))));
+      if (inset < (page.high ? 2.6 : 4)) continue;
       const cx = x + (ax + bx) / 3, cz = z + (az + bz) / 3;
-      fixture(cx, y + .63, cz, inset * 1.38, 1.27, inset, 0xb4b9b4);
-      fixture(cx, y + 1.31, cz, inset, .12, inset * .68, 0x454f54);
+      const seed = Math.abs(Math.round(cx) * 71 + Math.round(cz) * 19);
+      if (inset < 5 && seed % (page.high ? 4 : 8)) continue;
+      const side = Math.hypot(ax, az) < Math.hypot(bx, bz);
+      const yaw = side ? Math.atan2(az, ax) : Math.atan2(bz, bx);
+      const panel = seed % 7 < 2, h = panel ? .42 : Math.min(3.25, inset * .36);
+      const w = inset * 1.34, d = inset * .92;
+      fixture(cx, y + .055, cz, w * 1.14, .11, d * 1.15, 0x394045, yaw);
+      fixture(cx, y + h / 2, cz, w, h, d, panel ? 0x526b77 : seed % 2 ? 0xbab9ab : 0x898e91, yaw);
+      if (panel) {
+        for (const s of [-1, 0, 1]) {
+          const u = s * w * .31;
+          fixture(cx + u * Math.cos(yaw), y + h, cz + u * Math.sin(yaw), .15, .12, d, 0xc4c6bd, yaw);
+        }
+      } else {
+        fixture(cx, y + h, cz, w * .79, .13, d * .7, 0x41494a, yaw);
+        if (inset > 6) fixture(cx, y + h + .26, cz, .42, .5, d * .7, 0xbbc2c1, yaw);
+      }
     } else if ((tag === surfaceFinish.facade || tag === surfaceFinish.metalFacade) &&
         x === p[j] && z === p[j + 2] && p[j + 1] === p[k + 1]) {
       const dx = p[k] - x, dz = p[k + 2] - z, length = Math.hypot(dx, dz);
-      if (length < 5) continue;
+      if (length < (page.high ? 26 : 39)) continue;
       const top = p[j + 1], yaw = Math.atan2(dz, dx);
-      for (let h = top - 2.4; h > Math.max(y + 2, top - 68); h -= 3.8)
-        fixture(x + dx / 2, h, z + dz / 2, length - 1.33, 1.67, .43, 0x4c6878, yaw);
+      fixture(x + dx / 2, top + .23, z + dz / 2, length, .53, .5, 0xb1aba0, yaw);
     }
   }
   page.next = end;
@@ -248,7 +263,8 @@ export function createFlightScenery(GE, root, lighting, assets, sourceFor) {
         fields.get(surface).position.set(surface.centerX - materialOrigin[0], surface.height, materialOrigin[1] - surface.centerZ);
       }
       const blocks = flight.blocks?.slice(0, high ? 6 : 3) ?? [];
-      for (const [mesh, page] of pages) if (!blocks.some(draw => draw.mesh === mesh)) removePage(page, mesh);
+      for (const [mesh, page] of pages)
+        if (page.high !== high || !blocks.some(draw => draw.mesh === mesh)) removePage(page, mesh);
       let budget = high ? 1536 : 768;
       for (const { mesh, model } of blocks) {
         let page = pages.get(mesh);
@@ -257,14 +273,17 @@ export function createFlightScenery(GE, root, lighting, assets, sourceFor) {
         const source = sourceFor?.(mesh);
         if (!source) continue;
         if (!page) {
-          const node = new GE.InstancedMesh(cube, m.furniture, 512);
+          // World Flight submits the whole city as one draw. Atlas submits
+          // small pages, sometimes with the last road and the first tower.
+          const capacity = world.atlas ? 512 : 6144;
+          const node = new GE.InstancedMesh(cube, m.furniture, high ? capacity : capacity / 2);
           node.name = 'Flight / mapped roof plant and windows';
           node.count = 0;
           node.visible = false;
           node.position.set(model[12], model[13], -model[14]);
           lighting?.bind(node);
           root.add(node);
-          page = { node, next: 0 };
+          page = { node, next: 0, high };
           pages.set(mesh, page);
         }
         fitBuildings(GE, page, source, budget);

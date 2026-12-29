@@ -37,22 +37,41 @@ function rig(t, scene, sourceFor) {
       });
       return least;
     }
-    return { ...vehicles.diagnostics(), body: gap('body pose'), tyres: [0, 1, 2, 3].map(i => gap(`wheel pose ${i}`)) };
+    const shadow = root.getObjectByName('Racer / tyre contact shadows');
+    const { drawRange, attributes } = shadow.geometry;
+    assert.equal(shadow.visible, drawRange.count > 0);
+    const surface = Array.from({ length: drawRange.count }, (_, i) =>
+      new GE.Vector3().fromBufferAttribute(attributes.position, i).applyMatrix4(shadow.matrixWorld));
+    for (const p of surface)
+      assert.ok(Math.abs(clearance(p.x, p.y, -p.z)) < .003, `shadow detached from its supporting deck at ${p.toArray()}`);
+    const direction = new GE.Vector3().fromArray(frame.outdoor.vehicle.body.model, 4).negate();
+    direction.z *= -1;
+    shadow.geometry.computeBoundingSphere();
+    const patches = [0, 1, 2, 3].filter(i => {
+      const hub = root.getObjectByName(`Racer / wheel pose ${i}`);
+      const origin = new GE.Vector3().setFromMatrixPosition(hub.matrixWorld), hits = [];
+      shadow.raycast({ ray: { origin, direction }, near: 0, far: .5 }, hits);
+      return hits.length > 0;
+    });
+    const frontAxle = new GE.Vector3().setFromMatrixColumn(root.getObjectByName('Racer / wheel pose 0').matrixWorld, 0);
+    return { ...vehicles.diagnostics(), patches, surface, frontAxle, body: gap('body pose'),
+      tyres: [0, 1, 2, 3].map(i => gap(`wheel pose ${i}`)) };
   };
 }
 
-function touching({ body, tyres, contacts }, pose) {
+function touching({ body, tyres, contacts, patches }, pose) {
   assert.equal(contacts, 4, `${pose}: missing contacts`);
+  assert.deepEqual(patches, [0, 1, 2, 3], `${pose}: each tyre should face a contact patch`);
   assert.ok(body > 0, `${pose}: buried body, gap ${body}`);
   for (const gap of tyres) assert.ok(Math.abs(gap) < .003, `${pose}: tread gap ${gap}`);
 }
 
 test('Foundry W replay: EV6 clears the loaded ramp at 6.2s and really leaves the deck on the jump', staged, t => {
   const step = (500 + 120 * Math.PI) / 704;
-  const points = Array.from({ length: 181 }, (_, i) => {
+  const points = Array.from({ length: 210 }, (_, i) => {
     const s = i * step, z = s - 125;
     const y = 22 + (z > 0 && z < 90 ? 9 * Math.sin(Math.PI * z / 90) ** 2 : 0);
-    return { s, x: -60, y, z, width: 12, bank: 0, heading: 0, road: i < 180 };
+    return { s, x: -60, y, z, width: 12, bank: 0, heading: 0, road: i < 209 };
   });
   const edges = points.map(({ y, z }) => ({ left: { x: -66, y, z }, right: { x: -54, y, z } }));
   const scene = new RaceScene(graphics, { points, edges, length: 880 }), measure = rig(t, scene);
@@ -75,14 +94,17 @@ test('Foundry W replay: EV6 clears the loaded ramp at 6.2s and really leaves the
     [6.8, 32.358898, 40.034153, .273352, 0, 0],
     [7, 33.749786, 46.901657, .237136, 0, 0],
     [8, 34.818225, 80.919264, .049126, 0, 0],
+    [9.2, 22.925188, 120.993168, -.155159, .979915, .270551],
   ]) {
     const check = measure({ ...car, x: -60, y, z, pitch, grounded: !!rear, suspension: [front, front, rear, rear] }, clearance);
     if (front) touching(check, `${time}s`);
     else if (rear) {
       assert.equal(check.contacts, 2);
+      assert.deepEqual(check.patches, [2, 3], 'front shadows lingered past takeoff');
       assert.ok(check.tyres.slice(0, 2).every(gap => gap > .1) && check.tyres.slice(2).every(gap => Math.abs(gap) < .003));
     } else {
       assert.equal(check.contacts, 0);
+      assert.equal(check.surface.length, 0, `${time}s: airborne shadow geometry`);
       assert.equal(check.bodyLift, 0);
       assert.ok(check.tyres.every(gap => gap > .15), `${time}s: jump was snapped to the road`);
     }
@@ -94,6 +116,28 @@ test('Foundry W replay: EV6 clears the loaded ramp at 6.2s and really leaves the
     suspension: [0, 0, 0, 0] }, (x, y) => y - turf);
   assert.ok(Math.abs(Math.min(crash.body, ...crash.tyres)) < .001);
   assert.ok(Math.max(...crash.tyres) > 1, 'the rolled pose should not be flattened to stand on all wheels');
+  assert.equal(crash.surface.length, 0, 'a grounded crash is not evidence of loaded tyres');
+});
+
+test('contact darkening stops at the banked lip, even above and below overlapping strips', staged, t => {
+  const bank = .43, sin = Math.sin(bank), cos = Math.cos(bank), lip = 1.34;
+  const points = [[-12, 8], [lip, 8], [2, 8], [-12, 4], [12, 4], [14, 4], [-12, 12], [12, 12], [14, 12]]
+    .map(([z, y], i) => ({ x: 0, y, z, s: i * 24, heading: 0, bank, width: 12, road: i % 3 !== 2 }));
+  const edges = points.map(({ y, z }) => ({ left: { x: -6 * cos, y: y - 6 * sin, z },
+    right: { x: 6 * cos, y: y + 6 * sin, z } }));
+  const measure = rig(t, new RaceScene(graphics, { points, edges, length: 216 }));
+  const at = (z, suspension = car.suspension) => measure({ ...car, x: -sin, y: 8 + cos, z, roll: bank, steer: .8, suspension },
+    (x, y) => (y - 8) * cos - x * sin);
+  const approach = at(0);
+  touching(approach, 'bank');
+  assert.ok(approach.surface.every(p => -p.z <= lip + .0001), 'a decal extended beyond the edge into air');
+  const width = axis => {
+    const projection = approach.surface.filter(p => p.x < 0 && p.z < 0).map(p => p.dot(axis));
+    return Math.max(...projection) - Math.min(...projection);
+  };
+  assert.ok(width(approach.frontAxle) < width(new GE.Vector3(cos, sin, 0)), 'front patch did not steer with its wheel');
+  assert.deepEqual(at(0, [.6, 0, .5, .5]).patches, [0, 2, 3], 'an unloaded tyre acquired a shadow');
+  assert.deepEqual(at(1).patches, [2, 3], 'an unsupported axle cast onto a different level');
 });
 
 test('Meridian uses the actual rising bridge and both grade breaks, never a navigation line or an overhead deck', staged, t => {
@@ -128,7 +172,9 @@ test('a split loop deck supports loaded tyres through vertical and inverted; a m
   const at = pitch => measure({ ...car, pitch, y: 26 - 17 * Math.cos(pitch), z: 17 * Math.sin(pitch),
     steer: .25, suspension: [1, .89, 1, .89] }, clearance);
   for (const pitch of [.36, Math.PI / 2, Math.PI]) touching(at(pitch), `loop pitch=${pitch}`);
-  assert.equal(at(3 * Math.PI / 2).contacts, 0);
+  const gap = at(3 * Math.PI / 2);
+  assert.equal(gap.contacts, 0);
+  assert.equal(gap.surface.length, 0);
   assert.deepEqual(scene.loopDeckDraws.map(d => [d.face, d.opacity]), [['front', undefined], ['back', .36]]);
 });
 

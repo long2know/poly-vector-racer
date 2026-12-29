@@ -2,6 +2,7 @@ import { buildExterior, buildWheel, tyreRadius, vehicles } from './racer-vehicle
 import { buildCockpit, buildInstruments, buildMirrorPanes, buildPlate, buildSteering } from './racer-vehicle-cockpit.js';
 import { buildDriver } from './racer-vehicle-driver.js';
 import { createVehicleContact } from './racer-vehicle-contact.js';
+import { createTyreShadows } from './racer-tyre-shadows.js';
 
 function workshop(GE, high, rival) {
   const instruments = rival ? null : buildInstruments(GE), plate = buildPlate(GE);
@@ -82,7 +83,7 @@ export function withRaceRival(GE, options, detail) {
 
 function createRig(GE, { studio, root = studio.root, high = studio.high, lighting, sourceFor }, rival) {
   const branch = new GE.Group(), replaced = new Set(), cache = new Map();
-  const ground = createVehicleContact(GE, sourceFor);
+  const shadows = createTyreShadows(GE), ground = createVehicleContact(GE, sourceFor, shadows);
   const reflection = new GE.Matrix4().makeScale(1, 1, -1);
   const smallWheel = new GE.Vector3(.59, .59, .59);
   branch.name = rival ? 'Racer / rival' : 'Racer / player';
@@ -98,6 +99,7 @@ function createRig(GE, { studio, root = studio.root, high = studio.high, lightin
   }
   const chassis = mount('body pose'), steering = rival ? null : mount('steering pose');
   const wheels = Array.from({ length: 4 }, (_, i) => mount(`wheel pose ${i}`));
+  branch.add(shadows.mesh);
   let kit, activeStyle, mode, reading, driver, mirrors, panes, support, disposed = false;
 
   function part(key, build) {
@@ -190,6 +192,7 @@ function createRig(GE, { studio, root = studio.root, high = studio.high, lightin
     const bottoms = wheels.map(lowest), low = Math.min(lowest(chassis), ...bottoms);
     if (low >= turf[1]) return;
     for (const mount of branch.children) {
+      if (mount === shadows.mesh) continue;
       mount.matrix.elements[13] += turf[1] - low;
       mount.matrixWorldNeedsUpdate = true;
     }
@@ -264,6 +267,7 @@ function createRig(GE, { studio, root = studio.root, high = studio.high, lightin
       branch.removeFromParent();
       replaced.clear();
       releaseMirrors();
+      shadows.dispose();
       for (const model of cache.values()) model.traverse(node => node.geometry?.dispose());
       cache.clear();
       kit?.dispose();
