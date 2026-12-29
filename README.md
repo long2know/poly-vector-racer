@@ -82,9 +82,15 @@ preserves the session's recorded best/ghost where supported. **H / Controls**
 also lets you switch modes directly.
 
 In **Controls & Settings (? / H) → Visual Style**, choose **Polygonal** (the
-default) or **Realistic** without restarting. Realistic adds generated material
-and lighting detail to the same scenery, not photographic Seattle or extra
-downloads. **Graphics Quality** (High fidelity or Balanced) is a separate choice.
+default) or **Realistic** without restarting. On **Foundry Heights** and
+**Meridian City**, Realistic loads the shared [game-engine](https://github.com/long2know/game-engine)
+Outdoor renderer for the current Racer session. City Cruise uses its street
+effects and nearby traffic and pedestrian models; Racer still controls the
+actors, collisions and camera. No scenery pack or second game server is needed.
+If preparation fails, Polygonal stays playable and you can retry. Other scenes
+keep their existing Realistic renderer. **Graphics Quality** (High fidelity or
+Balanced) is independent. Press **F3** to check the active renderer and, when
+using Outdoor, its revision and rendered frame count.
 
 **Vehicle Body** in the garage card or Controls selects a cage buggy, wedge GT,
 four-door sedan, hatchback, high-roof delivery van or open-bed pickup. City
@@ -238,8 +244,9 @@ geometry/tables stay external; the public image includes only authored content.
 
 ## Play locally
 
-Requires .NET 10 with `wasm-tools`. Node 24 is needed for npm shortcuts and
-automated checks; the browser check also needs Chrome. If the WASM workload is
+Requires .NET 10 with `wasm-tools`, Bash, curl, GNU tar/gzip, GNU coreutils,
+`find` and `cmp`. Node 24 is needed for npm shortcuts and automated checks;
+the browser check also needs Chrome. If the WASM workload is
 missing, the optional setup script installs an isolated SDK/workload in ignored
 `.tools/`, without modifying the shared SDK:
 
@@ -318,6 +325,35 @@ view-aligned instrument.
 **REC** records the WebGL canvas and game audio to WebM, downloaded when stopped.
 The HTML HUD is not burned into the recording. It never requests microphone,
 webcam or screen-capture access.
+
+### Restoring the shared renderer
+
+`npm run build` (`bash scripts/build.sh`) and Docker both run
+[`scripts/restore-game-engine.sh`](scripts/restore-game-engine.sh) before
+`dotnet publish`. The script downloads `outdoor-<revision>.tar.gz` from the
+matching `outdoor-<revision>` [game-engine release](https://github.com/long2know/game-engine/releases).
+It checks the archive and module SHA-256 hashes, file inventory, revision and
+Three.js version against [`game-engine-outdoor.lock`](game-engine-outdoor.lock)
+before replacing any staged files. A failed check stops the build.
+
+The game serves `outdoor.js` (including one copy of Three.js), `outdoor.json`
+and `CREDITS.txt` together under `engine/game-engine/` relative to `/` or
+`BASE_URL`. These outputs are generated, not tracked. Racer needs no sibling
+checkout, engine SDK or extra WASM app. To use a local copy of the **same**
+release archive, with the same checks:
+
+```sh
+revision=$(sed -n 's/^revision=//p' game-engine-outdoor.lock)
+export GAME_ENGINE_OUTDOOR_ARCHIVE="/absolute/path/to/outdoor-$revision.tar.gz"
+node --test tests/hosting/game-engine.test.mjs
+npm run build
+docker build --secret id=game-engine-outdoor,src="$GAME_ENGINE_OUTDOOR_ARCHIVE" -t poly-vector-racer:local .
+```
+
+To update Outdoor, use the four lock lines printed by `npm run build:outdoor`
+from the clean engine revision whose tested archive was released. Replace
+only `game-engine-outdoor.lock`, then rerun the restore test and build. Do
+not copy engine sources or edit the staged JavaScript.
 
 ## Docker and reverse-proxy hosting
 
@@ -417,9 +453,10 @@ original disks, reference packages, or the generated geographic data. The
 Container workflow publishes from `main`; the example does not provision DNS,
 TLS or a live server.
 
-After building, `STUNT_CONTAINER_IMAGE=poly-vector-racer:local npm run test:hosting`
-also checks that the non-root image can read every published file and serve its
-actual SDK-generated boot configuration under the mounted path.
+After building, `STUNT_CONTAINER_IMAGE=poly-vector-racer:local node --test tests/hosting/container.test.mjs`
+checks that the non-root image can read every published file and serve its
+SDK-generated boot configuration, pinned Outdoor module, metadata and credits
+under the mounted path.
 
 ## Runtime boundaries
 
@@ -756,6 +793,74 @@ Screenshots, gameplay recordings and machine-readable results are retained in
 ignored `artifacts/browser/run-*/`. The profile and test servers are cleaned up.
 Software-GPU screenshots establish appearance/function, not a physical-device
 frame-rate claim.
+
+### Matched renderer evidence
+
+Use Node 24+, Chrome, `nvidia-smi`, FFmpeg with libx264 and drawtext, and
+ffprobe. Keep the same browser, GPU, driver and flags throughout. Stop other
+GPU work during timing. Build the old renderer from a clean archive, not
+the candidate source or its .NET output:
+
+```bash
+legacy=artifacts/shared-realistic/builds/baseline-c8e4d923
+mkdir -p "$legacy"
+git archive c8e4d923999a379c984e00014628a96e4227ae4f | tar -xf - -C "$legacy"
+# If using the SDK from scripts/setup.sh, expose it to the archived build:
+export PATH="$PWD/.tools/dotnet:$PATH"
+(cd "$legacy" && npm run build && BASE_URL=/stunt-car-racer STUNT_PORT=5297 bash scripts/run.sh)
+```
+
+In another terminal build the candidate with `npm run build` from Racer's
+root and start it with `BASE_URL=/stunt-car-racer STUNT_PORT=5298 bash scripts/run.sh`.
+Then run these serially from Racer's root:
+
+```bash
+set -e
+runner=tests/browser/shared-realistic-evidence.mjs
+STUNT_URL=http://127.0.0.1:5297/stunt-car-racer/ node "$runner"
+for style in shared polygonal; do
+  EVIDENCE_VARIANT="$style" STUNT_URL=http://127.0.0.1:5298/stunt-car-racer/ \
+    EVIDENCE_BUNDLE=src/StuntRacer.Browser/bin/Release/net10.0/browser-wasm/AppBundle \
+    node "$runner"
+done
+EVIDENCE_PIPELINE=reel node "$runner"
+```
+
+- **Timing:** High and Balanced at 1280×720, DPR 1, with native rAF, F3 and
+  the same held W input. No capture, frame-clock override or encoding. After
+  three seconds of driving, measure actual completed, submitted and skipped
+  frame deltas over eight seconds. FPS uses elapsed wall time. GPU and CPU ms
+  are medians of eight once-per-second diagnostics readings, not a per-frame
+  distribution; the pending queue maximum is sampled.
+- **Visuals:** High at 30 fps, four real 120 Hz simulation steps per capture,
+  with a controlled display clock and virtual gamepad. Foundry chase and
+  cockpit each run 15 seconds. Meridian runs 24 seconds to overtake traffic
+  on Commerce Street and turn onto Civic Boulevard by Lantern Park. Each
+  candidate frame must match the legacy input, full `observe()` hash and
+  submitted camera. The turn replay checks shared tyre marks, wind,
+  reflections and nearby actors; the straight timing route does not reach
+  the pedestrian path. **Video playback rate is not measured performance.**
+- **Verification:** The runner checks hosted JS/WASM and the staged engine
+  manifest, records the actual renderer, revision and engine calls, and
+  validates video frame counts with ffprobe. `EVIDENCE_ENGINE_REVISION`
+  optionally pins the expected engine SHA. The reel step rechecks the video,
+  PNG and frame-data digests and matching trials before assembling
+  `artifacts/shared-realistic/rtx3070/comparison/reel.mp4` and the matched
+  stills. Each variant also has `report.json` and per-view `frames.json`.
+
+Use `EVIDENCE_PIPELINE=timing` or `visual` to split the passes, and
+`EVIDENCE_SCENARIOS=foundry-chase,foundry-cockpit` or `meridian-chase`
+to repeat a subset on the same build. `EVIDENCE_PIPELINE=verify` checks a
+completed variant without a server or browser. Rebuild and recapture the full
+variant when the served bytes change.
+
+`CHROME_BIN` can select Chrome Headless Shell on filesystems that cannot create
+Chrome's owner-only singleton directory. The runner requires the RTX 3070 by
+default, using ANGLE/Vulkan. Set `EVIDENCE_SOFTWARE=1` for **every** command
+to use SwiftShader and write a separate `software/` comparison instead.
+If the local environment prohibits Chrome’s sandbox, the
+explicit `EVIDENCE_CHROME_NO_SANDBOX=1` opt-in is for these trusted loopback
+bundles only.
 
 On a host with an available GPU/display, `STUNT_ENABLE_GPU=1` opts the browser
 check into Chrome's normal hardware-GPU autodetection. The evidence still records

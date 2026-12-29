@@ -177,18 +177,31 @@ export class CityScene extends RaceScene {
     frame.camera.fogDistance = 2700;
     frame.camera.logarithmicDepth = true;
     const activity = state.city;
+    const traffic = [], pedestrians = [];
     for (let index = 0; index < activity.traffic.length; index++) {
-      const car = activity.traffic[index].car;
+      const actor = activity.traffic[index], car = actor.car;
       const matrix = pose([car.x, car.y, car.z], car.yaw, car.pitch, car.roll);
+      const start = frame.draws.length;
       frame.draws.push({ mesh: this.traffic[index % this.traffic.length], model: matrix });
       for (const [x, z] of [[-1.06, 1.3], [1.06, 1.3], [-1.06, -1.22], [1.06, -1.22]])
         frame.draws.push({ mesh: this.wheel,
           model: multiply(matrix, pose([x, -0.48, z], 0, -car.speed * state.time / 0.52)) });
+      traffic.push({ actor, matrix, draws: frame.draws.slice(start) });
     }
-    for (const walker of activity.pedestrians) appendWalker(frame.draws, this.walkerRig, walker);
+    for (const walker of activity.pedestrians) {
+      const start = frame.draws.length;
+      appendWalker(frame.draws, this.walkerRig, walker);
+      pedestrians.push({ walker, draws: frame.draws.slice(start) });
+    }
     const next = activity.checkpoints[activity.nextCheckpointIndex];
     if (next && activity.success === null) frame.draws.push({ mesh: this.checkpointGate, shadow: false,
       model: pose([next.x, next.y, next.z], next.heading, 0, 0, [next.width, 1, 1]) });
+    // The city race clock can include recovery penalties; the native fixed-step clock cannot.
+    const tick = state.tick ?? 0;
+    frame.outdoor = { world: this.world, seconds: tick / 120,
+      poseSeconds: Math.max(0, (tick - 1 + (state.alpha ?? 1)) / 120),
+      phase: state.phase, recoveries: state.recoveries ?? 0, player: state.player, eye: frame.camera.eye,
+      traffic, pedestrians };
     return frame;
   }
 

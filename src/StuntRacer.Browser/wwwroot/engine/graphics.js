@@ -1,4 +1,5 @@
 import { cross, identity, lookAt, multiply, normalize, orthographic, perspective, scale, sub } from './math.js';
+import { RacerOutdoorRenderer } from './racer-outdoor.js';
 
 // Low nibble is the original shader class; high nibble is a Realistic-only finish.
 export const surfaceFinish = Object.freeze({
@@ -481,6 +482,21 @@ function compactVertices(vertices) {
   return buffer;
 }
 
+function retryableImport(load) {
+  let module, retry = 0;
+  return () => module ??= load(retry).catch(error => {
+    module = null;
+    retry++;
+    throw error;
+  });
+}
+
+const loadOutdoor = retryableImport(retry => retry ? import(`./game-engine/outdoor.js?retry=${retry}`)
+  : import('./game-engine/outdoor.js'));
+const loadCity = retryableImport(retry => retry ? import(`./city-outdoor.js?retry=${retry}`)
+  : import('./city-outdoor.js'));
+const outdoorWarmups = new WeakMap();
+
 export class Graphics {
   #style = 'polygonal';
   meshes = new Set();
@@ -493,6 +509,7 @@ export class Graphics {
   query = null;
   quality = 'high';
   sun = normalize([-0.5, 0.83, -0.3]);
+  engineRenderCalls = 0;
 
   constructor(canvas) {
     this.canvas = canvas;
@@ -521,12 +538,33 @@ export class Graphics {
     return this.#style;
   }
 
+  setOutdoorScene(kind) {
+    this.outdoorScene = kind;
+    this.meshSources = kind ? new Map() : null;
+  }
+
+  get renderBackend() {
+    return this.disposed ? null : this.outdoor ? 'game-engine' : this.realistic ? 'local-realistic' : 'polygonal';
+  }
+
+  diagnostics() {
+    return {
+      renderBackend: this.renderBackend, engineRevision: this.outdoor?.revision ?? null,
+      engineRenderCalls: this.engineRenderCalls, engineLoading: Boolean(this.outdoorRequest),
+      ...(this.outdoor?.diagnostics() ?? {
+        engineDrawCalls: 0, engineMeshDrawCalls: 0, engineTriangles: 0, engineCamera: null, outdoor: null,
+      }),
+    };
+  }
+
   setStyle(style) {
     if (style !== 'polygonal' && style !== 'realistic') throw new Error(`Unknown graphics style: ${String(style)}`);
     const gl = this.gl;
     if (gl.isContextLost()) throw new Error('The WebGL context was lost. Reload to recreate GPU resources.');
     if (this.disposed) throw new Error('The graphics renderer was disposed.');
+    if (style === 'polygonal') this.cancelOutdoorRequest();
     if (style === this.#style) return;
+    if (style === 'realistic' && this.outdoorScene) return this.requestOutdoor();
     if (style === 'realistic') {
       const variants = {};
       const uniforms = [...sceneUniforms, 'terrainOrigin'];
@@ -544,13 +582,85 @@ export class Graphics {
       }
       this.realistic = variants;
     } else {
-      deletePrograms(gl, Object.values(this.realistic));
+      this.outdoor?.dispose();
+      this.outdoor = null;
+      this.engineOwnsGL = false;
+      deletePrograms(gl, Object.values(this.realistic ?? {}));
       this.realistic = null;
     }
     this.#style = style;
+    this.gpuMilliseconds = null;
+  }
+
+  requestOutdoor() {
+    if (this.outdoorRequest) return this.outdoorRequest.promise;
+    const request = { abort: new AbortController() };
+    request.promise = new Promise((resolve, reject) => Object.assign(request, { resolve, reject }));
+    this.outdoorRequest = request;
+    const city = this.outdoorScene === 'meridian' ? loadCity() : null;
+    Promise.all([loadOutdoor(), city]).then(modules => {
+      if (this.outdoorRequest === request) request.modules = modules;
+    }, error => {
+      if (this.outdoorRequest !== request) return;
+      this.outdoorRequest = null;
+      request.reject(error);
+    });
+    return request.promise;
+  }
+
+  cancelOutdoorRequest() {
+    const request = this.outdoorRequest;
+    if (!request) return;
+    this.outdoorRequest = null;
+    request.abort.abort();
+    request.resolve(false);
+  }
+
+  async warmOutdoor(request, draws, camera, seconds, outdoorFrame, width, height) {
+    const gl = this.gl, [GE, city] = request.modules;
+    const outdoor = new RacerOutdoorRenderer(GE, gl);
+    outdoorWarmups.set(gl, request);
+    try {
+      let preparation;
+      try {
+        if (this.outdoorScene === 'meridian' && typeof city?.createCityOutdoor !== 'function') {
+          throw new Error('The Meridian outdoor renderer is missing its scene adapter.');
+        }
+        outdoor.initialize(this.canvas, this.outdoorScene, this.quality, mesh => this.meshSources.get(mesh),
+          city?.createCityOutdoor);
+        preparation = outdoor.warm(draws, camera, seconds, outdoorFrame, width, height, request.abort.signal);
+      } finally {
+        outdoor.yieldToNative();
+      }
+      await preparation;
+      if (this.outdoorRequest !== request) return;
+      if (gl.isContextLost()) throw new Error('The WebGL context was lost.');
+      outdoor.meshes.prune();
+      outdoor.setQuality(this.quality);
+      this.outdoor = outdoor;
+      this.#style = 'realistic';
+      this.gpuMilliseconds = null;
+      this.outdoorRequest = null;
+      request.resolve(true);
+    } catch (error) {
+      if (this.outdoorRequest === request) {
+        this.outdoorRequest = null;
+        request.reject(error);
+      }
+    } finally {
+      outdoorWarmups.delete(gl);
+      if (this.outdoor !== outdoor) outdoor.dispose();
+    }
+  }
+
+  makeNativeCurrent() {
+    if (!this.engineOwnsGL) return;
+    this.outdoor.yieldToNative();
+    this.engineOwnsGL = false;
   }
 
   createShadow(size) {
+    this.makeNativeCurrent();
     const gl = this.gl;
     if (this.shadowTexture) gl.deleteTexture(this.shadowTexture);
     if (this.shadowBuffer) gl.deleteFramebuffer(this.shadowBuffer);
@@ -580,6 +690,7 @@ export class Graphics {
     if (this.quality === quality && this.shadowBuffer) return;
     this.quality = quality;
     this.createShadow(quality === 'high' ? 2048 : 1024);
+    this.outdoor?.setQuality(quality);
   }
 
   get pendingFrames() {
@@ -588,6 +699,7 @@ export class Graphics {
 
   mesh(geometry, compact = false) {
     if (this.disposed) throw new Error('The graphics renderer was disposed.');
+    this.makeNativeCurrent();
     const gl = this.gl, vao = gl.createVertexArray(), buffer = gl.createBuffer();
     const data = compact ? compactVertices(geometry.vertices) : new Float32Array(geometry.vertices);
     const attributes = compact ? [
@@ -602,12 +714,16 @@ export class Graphics {
     }
     const mesh = { vao, buffer, count: geometry.vertices.length / 10, bytes: data.byteLength };
     this.meshes.add(mesh);
+    this.meshSources?.set(mesh, data);
     this.meshBytes += mesh.bytes;
     return mesh;
   }
 
   releaseMesh(mesh) {
     if (!this.meshes.delete(mesh)) return;
+    this.makeNativeCurrent();
+    this.meshSources?.delete(mesh);
+    this.outdoor?.meshes.release(mesh);
     this.meshBytes -= mesh.bytes;
     this.gl.deleteBuffer(mesh.buffer);
     this.gl.deleteVertexArray(mesh.vao);
@@ -628,39 +744,92 @@ export class Graphics {
       if (status !== gl.ALREADY_SIGNALED && status !== gl.CONDITION_SATISFIED) {
         throw new Error('The GPU returned an invalid rendering completion status.');
       }
-      gl.deleteSync(this.pending.shift());
-      this.completedFrames++;
+      const fence = this.pending.shift();
+      gl.deleteSync(fence);
+      if (!this.discardedFrames?.delete(fence)) this.completedFrames++;
     }
     if (this.query && gl.getQueryParameter(this.query, gl.QUERY_RESULT_AVAILABLE)) {
-      if (!gl.getParameter(this.timer.GPU_DISJOINT_EXT)) {
+      if (!gl.getParameter(this.timer.GPU_DISJOINT_EXT) &&
+          (this.timedRenderer === undefined || this.timedRenderer === (this.outdoor ?? this.realistic ?? null))) {
         this.gpuMilliseconds = gl.getQueryParameter(this.query, gl.QUERY_RESULT) / 1e6;
       }
       gl.deleteQuery(this.query);
       this.query = null;
+      this.timedRenderer = undefined;
     }
     // Keep at most two submissions in flight. One delayed fence receipt must
     // not cost a whole display frame, but a slow GPU must not grow a stale queue.
     return this.pending.length < 2;
   }
 
-  render(draws, camera, seconds) {
+  render(draws, camera, seconds, outdoorFrame = null, simulationSeconds = 0) {
     if (!this.receipt()) {
       this.skippedFrames++;
       return false;
     }
-    if (!this.shadowBuffer) this.setQuality(this.quality);
     const gl = this.gl, rect = this.canvas.getBoundingClientRect();
     const dpr = Math.min(globalThis.devicePixelRatio || 1, this.quality === 'high' ? 1.75 : 1);
     const width = Math.max(1, Math.round(rect.width * dpr)), height = Math.max(1, Math.round(rect.height * dpr));
-    if (this.canvas.width !== width || this.canvas.height !== height) {
-      this.canvas.width = width;
-      this.canvas.height = height;
+    if (this.outdoorRequest?.modules && !outdoorWarmups.has(gl)) {
+      void this.warmOutdoor(this.outdoorRequest, draws, camera, simulationSeconds, outdoorFrame, width, height);
+    }
+    // Offscreen preparation reserves one slot on the inherited context, even across a track change.
+    if (outdoorWarmups.has(gl) && this.pending.length) {
+      this.skippedFrames++;
+      return false;
+    }
+    if (!this.outdoor) {
+      if (!this.shadowBuffer) this.setQuality(this.quality);
+      if (this.canvas.width !== width || this.canvas.height !== height) {
+        this.canvas.width = width;
+        this.canvas.height = height;
+      }
     }
     if (this.timer && !this.query) {
       this.query = gl.createQuery();
-      gl.beginQuery(this.timer.TIME_ELAPSED_EXT, this.query);
-      this.activeQuery = true;
+      if (this.query) {
+        this.timedRenderer = this.outdoor ?? this.realistic ?? null;
+        gl.beginQuery(this.timer.TIME_ELAPSED_EXT, this.query);
+        this.activeQuery = true;
+      }
     }
+    let submitted = true;
+    const outdoor = this.outdoor;
+    try {
+      if (outdoor) {
+        if (!this.engineOwnsGL) outdoor.resetState();
+        this.engineOwnsGL = true;
+        outdoor.render(draws, camera, simulationSeconds, outdoorFrame, width, height);
+      } else this.renderNative(draws, camera, seconds, width, height);
+    } catch (error) {
+      if (!outdoor || gl.isContextLost()) throw error;
+      this.outdoorError = error;
+      submitted = false;
+    } finally {
+      if (this.activeQuery) {
+        gl.endQuery(this.timer.TIME_ELAPSED_EXT);
+        this.activeQuery = false;
+      }
+    }
+    if (!submitted) this.setStyle('polygonal');
+    const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!fence) throw new Error(gl.isContextLost()
+      ? 'The WebGL context was lost. Reload to recreate GPU resources.'
+      : 'The GPU could not track rendering completion.');
+    this.pending.push(fence);
+    gl.flush();
+    if (submitted) {
+      this.submittedFrames++;
+      if (outdoor) this.engineRenderCalls++;
+    } else {
+      (this.discardedFrames ??= new Set()).add(fence);
+      this.skippedFrames++;
+    }
+    return submitted;
+  }
+
+  renderNative(draws, camera, seconds, width, height) {
+    const gl = this.gl;
     const center = camera.target.map(value => Math.round(value * 8) / 8);
     const lightEye = center.map((v, i) => v + this.sun[i] * 260);
     const light = multiply(orthographic(210, 1, 650), lookAt(lightEye, center));
@@ -756,24 +925,16 @@ export class Graphics {
     gl.depthMask(true);
     gl.disable(gl.BLEND);
     gl.uniform1f(u.opacity, 1);
-    if (this.activeQuery) {
-      gl.endQuery(this.timer.TIME_ELAPSED_EXT);
-      this.activeQuery = false;
-    }
-    const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-    if (!fence) throw new Error(gl.isContextLost()
-      ? 'The WebGL context was lost. Reload to recreate GPU resources.'
-      : 'The GPU could not track rendering completion.');
-    this.pending.push(fence);
-    gl.flush();
-    this.submittedFrames++;
-    return true;
   }
 
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
     const gl = this.gl;
+    this.cancelOutdoorRequest();
+    this.outdoor?.dispose();
+    this.outdoor = null;
+    this.engineOwnsGL = false;
     if (this.onContextLost) this.canvas.removeEventListener('webglcontextlost', this.onContextLost);
     if (!gl.isContextLost()) {
       for (const fence of this.pending) gl.deleteSync(fence);
@@ -786,9 +947,12 @@ export class Graphics {
       if (this.emptyVao) gl.deleteVertexArray(this.emptyVao);
     }
     this.pending.length = 0;
+    this.discardedFrames?.clear();
     this.query = null;
+    this.timedRenderer = undefined;
     this.activeQuery = false;
     this.meshes.clear();
+    this.meshSources?.clear();
     this.meshBytes = 0;
     this.scene = this.flightScene = this.depth = this.sky = this.realistic = null;
     this.shadowTexture = this.shadowBuffer = this.emptyVao = null;

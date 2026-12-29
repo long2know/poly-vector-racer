@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import test from 'node:test';
+import { parseEnv } from 'node:util';
 
 const image = process.env.STUNT_CONTAINER_IMAGE;
 const docker = args => execFileSync('docker', args, { encoding: 'utf8' }).trim();
 
-test('non-root container can read every published file and serve its actual WASM boot configuration', {
+test('non-root container can read every published file and serve its WASM boot configuration and locked Outdoor module', {
   skip: !image, timeout: 60000,
 }, async () => {
   assert.notEqual(docker(['run', '--rm', '--entrypoint', 'id', image, '-u']), '0');
@@ -38,6 +41,29 @@ test('non-root container can read every published file and serve its actual WASM
     const config = await fetch(`${root}/poly-vector-racer/runtime-config.json`);
     assert.equal(config.headers.get('cache-control'), 'no-store');
     assert.equal((await config.json()).homeUrl, homeUrl);
+    const pin = parseEnv(await readFile('game-engine-outdoor.lock', 'utf8'));
+    async function outdoor(name, mime) {
+      const path = `/poly-vector-racer/engine/game-engine/${name}`;
+      const response = await fetch(root + path, { redirect: 'error' });
+      assert.equal(response.status, 200, path);
+      assert.match(response.headers.get('content-type'), mime, path);
+      assert.equal(response.headers.get('cache-control'), 'no-cache', path);
+      return response;
+    }
+    const metadata = await (await outdoor('outdoor.json', /application\/json/)).json();
+    assert.deepEqual(metadata, {
+      schemaVersion: 1, engineRevision: pin.revision, entry: 'outdoor.js', entrySha256: pin.module_sha256,
+      dependencies: { three: pin.three }, credits: 'CREDITS.txt',
+    });
+    const module = await (await outdoor(metadata.entry, /javascript/)).arrayBuffer();
+    assert.equal(createHash('sha256').update(new Uint8Array(module)).digest('hex'), pin.module_sha256,
+      'mounted outdoor.js must match the locked engine build');
+    const credits = await (await outdoor(metadata.credits, /text\/plain/)).text();
+    assert.match(credits, /CC0 MakeHuman HM08/);
+    assert.match(credits, /Copyright \(c\) 2020 Microsoft/);
+    assert.match(credits, /three\.js authors/);
+    assert.ok(credits.includes(`THREE.JS ${pin.three}`));
+    assert.equal((await fetch(`${root}/engine/game-engine/outdoor.js`)).status, 404);
     const bootFiles = docker(['exec', id, 'find', '/app/wwwroot/_framework',
       '-maxdepth', '1', '-type', 'f', '-name', 'dotnet.boot.*'])
       .split('\n').filter(path => /\.(js|json)$/.test(path));

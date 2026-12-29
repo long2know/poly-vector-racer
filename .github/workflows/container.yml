@@ -27,6 +27,7 @@ jobs:
       - name: Run source and simulation tests
         run: |
           npm test
+          node --test tests/hosting/game-engine.test.mjs
           npm run test:simulation
           npm run test:city
           npm run test:stunts
