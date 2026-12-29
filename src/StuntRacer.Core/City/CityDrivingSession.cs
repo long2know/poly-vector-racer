@@ -2,7 +2,7 @@ using StuntRacer.Engine;
 
 namespace StuntRacer.Core.City;
 
-/// <summary>Original city geometry and street activities, driven by the unchanged Modern tire/spring equations.</summary>
+/// <summary>Original city geometry and street activities, driven by the shared Modern tire/spring equations.</summary>
 public sealed class CityDrivingSession : IGameSession
 {
     private const double RecoveryPenalty = 5;
@@ -273,7 +273,7 @@ public sealed class CityDrivingSession : IGameSession
             input = new DriverInput(steer, Math.Clamp((desired - forward) * 0.7, 0, 1),
                 Math.Clamp((forward - desired - 0.5) * 0.4, 0, 1), false);
         }
-        _physics.IntegrateVehicle(actor.Racer, dt, input);
+        _physics.IntegrateVehicle(actor.Racer, dt, input, SteeringProfile.RouteFollower);
         if (actor.Racer.Car.Y < -4 || actor.Racer.Car.Damage >= 1)
         {
             var boost = actor.Racer.Car.Boost;
@@ -366,7 +366,8 @@ public sealed class CityDrivingSession : IGameSession
         if (road is null || !car.Grounded || Math.Abs(car.Roll) > 0.6 || Math.Abs(car.Pitch) > 0.8)
             return;
         var sample = _surface.Sample(car.X, car.Z, car.Y);
-        if (!sample.Road || Math.Abs(sample.Lateral) > road.Width / 2 - 2 || Math.Abs(car.Y - sample.Y - 1) > 0.5)
+        if (!sample.Road || sample.Width <= 0 || Math.Abs(sample.Lateral) > road.Width / 2 - 2 ||
+            Math.Abs(car.Y - sample.Y - 1) > 0.5)
             return;
         _safePoint = new CityPoint(car.X, sample.Y, car.Z);
         _safeHeading = sample.Heading;

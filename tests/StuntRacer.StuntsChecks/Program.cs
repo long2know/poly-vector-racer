@@ -16,6 +16,7 @@ internal static class Program
             ("real-input full loop / continuous rotation / no recovery", FastLoop),
             ("low-speed loop loses unilateral contact", SlowLoop),
             ("steering off the road causes a real fall", EdgeFall),
+            ("spatial tire slip on the launch straight / brake-assisted slide", SpatialDrift),
             ("banked bend cannot steer the car automatically", NoAutoDriver),
             ("public-input full stunt circuit / ballistic gap / clean recorded ghost", CircuitAndGhost),
             ("short ramp attempt falls through the real gap / no reward", ShortGap),
@@ -175,6 +176,33 @@ internal static class Program
         Require(detached && fell && game.Challenge.LoopsCompleted == 0 &&
             game.Challenge.CleanLandings == 0 && game.Challenge.Score == 0,
             $"road had invisible shoulders or awarded a fall: {State(game)}");
+    }
+
+    private static void SpatialDrift()
+    {
+        foreach (var hard in new[] { false, true })
+        {
+            var game = hard ? HardStarted() : Started();
+            for (var i = 0; i < 240; i++)
+                game.Advance(Step, new(0, 1, 0, true));
+            var turn = new DriverInput(-1, 1, 0, false);
+            game.Advance(Step, turn with { Brake = hard ? 1 : 0 });
+            for (var i = 0; i < 74; i++)
+                game.Advance(Step, turn);
+            var before = game.Snapshot.Player;
+            game.Advance(Step, turn);
+            var car = game.Snapshot.Player;
+            var dx = car.X - before.X;
+            var dz = car.Z - before.Z;
+            var heading = Math.Atan2(dx, dz);
+            Near(car.LateralSlip, (dx * Math.Cos(car.Yaw) - dz * Math.Sin(car.Yaw)) / Step, 1e-7,
+                "Spatial slip must measure the car's actual sideways travel on the flat approach");
+            Console.WriteLine($"  spatial brake tap={hard}: yaw/path={car.Yaw:F3}/{heading:F3}, slip={car.LateralSlip:F2}m/s");
+            Require(car.Grounded && car.Speed > 25 && car.LateralSlip > (hard ? 9 : 4) &&
+                car.Yaw < heading && heading < 0, "Hard steering did not break traction on the approach.");
+            game.Command("recover");
+            Require(game.Snapshot.Player.LateralSlip == 0, "Recovery retained spatial drift velocity.");
+        }
     }
 
     private static void CircuitAndGhost()

@@ -2,6 +2,8 @@ using StuntRacer.Engine;
 
 namespace StuntRacer.Core;
 
+internal enum SteeringProfile { Manual, ManualStreet, RouteFollower }
+
 public sealed class GameSimulation : IGameSession
 {
     // Authored first-slice dynamics, not original-game parity: world-space tire grip plus
@@ -11,6 +13,7 @@ public sealed class GameSimulation : IGameSession
     private const int TotalLaps = 3;
     private const double RideHeight = 1.0;
     private const double DroopHeight = 1.3;
+    private const double SuspensionTravel = 0.6;
     private const double RecoveryPenalty = 5;
     private const double LateralLimit = 10.8;
     private const double StreetGripHeadroom = 1.8;
@@ -157,7 +160,7 @@ public sealed class GameSimulation : IGameSession
         if (_rival is not null)
         {
             _rival.Impact *= Math.Exp(-3.5 * dt);
-            IntegrateVehicle(_rival, dt, RivalInput(_rival));
+            IntegrateVehicle(_rival, dt, RivalInput(_rival), SteeringProfile.RouteFollower);
             ResolveCarContact(_player, _rival);
         }
         if (_phase == "finished")
@@ -183,7 +186,7 @@ public sealed class GameSimulation : IGameSession
         return true;
     }
 
-    internal void IntegrateVehicle(Racer racer, double dt, DriverInput _input, bool manualStreetHandling = false)
+    internal void IntegrateVehicle(Racer racer, double dt, DriverInput _input, SteeringProfile profile = SteeringProfile.Manual)
     {
         // Keep the shared contact integrator's operation order intact.
         ref var _car = ref racer.Car;
@@ -194,10 +197,12 @@ public sealed class GameSimulation : IGameSession
         var circuitHandling = _openSurface is null;
         var wasGrounded = _car.Grounded;
         var speed = Math.Sqrt(_car.Vx * _car.Vx + _car.Vz * _car.Vz);
-        var streetResponse = manualStreetHandling && wasGrounded ? StreetHandlingResponse(speed) : 0;
+        var manualContact = wasGrounded && profile != SteeringProfile.RouteFollower;
+        var streetResponse = profile == SteeringProfile.ManualStreet && wasGrounded ? StreetHandlingResponse(speed) : 0;
         var steerSlew = 3.2 + 6.8 * streetResponse;
-        _car.Steer += Math.Clamp(_input.Steer - _car.Steer, -steerSlew * dt, steerSlew * dt);
         var oldForwardSpeed = _car.Vx * Math.Sin(_car.Yaw) + _car.Vz * Math.Cos(_car.Yaw);
+        var oldSideSpeed = manualContact ? _car.LateralSlip : 0;
+        _car.Steer = DriftGrip.Steer(_car.Steer, _input.Steer, steerSlew, dt, oldForwardSpeed, oldSideSpeed);
         var maximumYawRate = MaximumYawRate(_car, speed, oldForwardSpeed, circuitHandling) * _steeringScale;
         var desiredYawRate = _car.Steer * Math.Clamp(oldForwardSpeed / 12, -1, 1) * maximumYawRate;
         if (streetResponse > 0)
@@ -207,6 +212,11 @@ public sealed class GameSimulation : IGameSession
             var streetYawRate = Math.Clamp(desiredYawRate * 1.24, -gripYawLimit, gripYawLimit);
             desiredYawRate += (streetYawRate - desiredYawRate) * streetResponse;
         }
+        var grip = 1d;
+        var brake = _input.Brake;
+        if (manualContact)
+            (desiredYawRate, grip, brake) = _car.Drift.Turn(dt, _input, _car.Steer, oldForwardSpeed, oldSideSpeed,
+                desiredYawRate, LateralLimit + StreetGripHeadroom * streetResponse);
         if (!wasGrounded)
             desiredYawRate *= 0.22;
         var yawResponse = wasGrounded ? 7 + 7 * streetResponse : 1.2;
@@ -218,6 +228,7 @@ public sealed class GameSimulation : IGameSession
         var near = _openSurface is null ? Track.FindNearest(_car.X, _car.Z) : 0;
         double ax = 0, az = 0, ay = -9.81, pitchAcceleration = 0, rollAcceleration = 0;
         double landingSpeed = 0;
+        double bumpHeight = double.NegativeInfinity, bumpSlopeX = 0, bumpSlopeZ = 0;
         var contacts = 0;
         for (var i = 0; i < 4; i++)
         {
@@ -228,8 +239,8 @@ public sealed class GameSimulation : IGameSession
             var road = _openSurface is null ? Track.SampleNear(wheelX, wheelZ, near)
                 : _openSurface.Sample(wheelX, wheelZ, _car.Y);
             var height = _car.Y + Math.Sin(_car.Pitch) * forward + Math.Sin(_car.Roll) * right - road.Y;
-            var compression = road.Road && height > -0.3 ? Math.Clamp(DroopHeight - height, 0, 0.6) : 0;
-            _car.SetSuspension(i, compression / 0.6);
+            var compression = road.Road && height > -0.3 ? Math.Clamp(DroopHeight - height, 0, SuspensionTravel) : 0;
+            _car.SetSuspension(i, compression / SuspensionTravel);
             if (compression <= 0)
                 continue;
 
@@ -239,6 +250,15 @@ public sealed class GameSimulation : IGameSession
             var verticalSpeed = _car.Vy + _car.PitchRate * Math.Cos(_car.Pitch) * forward +
                 _car.RollRate * Math.Cos(_car.Roll) * right - road.SlopeX * wheelVx - road.SlopeZ * wheelVz;
             landingSpeed = Math.Max(landingSpeed, -verticalSpeed);
+            // Predict full compression on the same contact plane as the damper. Only a
+            // wheel approaching a real surface from above can engage a bump stop.
+            var stop = _car.Y + DroopHeight - SuspensionTravel - height + (_car.Vy - verticalSpeed) * dt;
+            if (height >= 0 && stop > bumpHeight)
+            {
+                bumpHeight = stop;
+                bumpSlopeX = road.SlopeX;
+                bumpSlopeZ = road.SlopeZ;
+            }
             // Four unilateral spring/dampers; static compression .30 m, normalized .5.
             var force = Math.Clamp(8.175 * (DroopHeight - height) - 2.5 * verticalSpeed, 0, 85);
             ay += force;
@@ -250,6 +270,8 @@ public sealed class GameSimulation : IGameSession
 
         var fraction = contacts / 4.0;
         _car.Grounded = contacts > 0;
+        if (!manualContact || !_car.Grounded)
+            _car.Drift = default;
         var forwardSpeed = _car.Vx * sin + _car.Vz * cos;
         var sideSpeed = _car.Vx * cos - _car.Vz * sin;
         var requestsBoost = _input.Boost && _input.Throttle > 0.05;
@@ -263,8 +285,8 @@ public sealed class GameSimulation : IGameSession
         var drive = _input.Throttle * 8.6 * (1 - 0.55 * _car.Damage);
         if (circuitHandling && contacts > 0)
             drive *= 1 + 0.26 * LowSpeedResponse(speed);
-        if (_input.Brake > 0)
-            drive -= _input.Brake * (forwardSpeed > 1 ? 18 : 4.8 * Math.Clamp(1 + forwardSpeed / 9, 0, 1));
+        if (brake > 0)
+            drive -= brake * (forwardSpeed > 1 ? 18 : 4.8 * Math.Clamp(1 + forwardSpeed / 9, 0, 1));
         if (_car.Boosting)
             drive += 9.5 * boostFraction;
         drive *= fraction > 0 ? fraction : 0.06;
@@ -272,7 +294,7 @@ public sealed class GameSimulation : IGameSession
         var corneringResponse = streetResponse * Math.Clamp(Math.Abs(_car.YawRate) / 0.1, 0, 1);
         var lateralGrip = 8 + 6 * corneringResponse;
         var lateralLimit = LateralLimit + StreetGripHeadroom * corneringResponse;
-        var lateralAcceleration = Math.Clamp(-sideSpeed * lateralGrip, -lateralLimit, lateralLimit) * fraction;
+        var lateralAcceleration = Math.Clamp(-sideSpeed * lateralGrip, -lateralLimit, lateralLimit) * fraction * grip;
         var rolling = fraction * 0.35 * Math.Clamp(forwardSpeed * 4, -1, 1);
         var drag = contacts > 0 ? 0.0045 : 0.0009;
         ax += sin * (drive - rolling) + cos * lateralAcceleration - drag * speed * _car.Vx;
@@ -283,6 +305,16 @@ public sealed class GameSimulation : IGameSession
         _car.X += _car.Vx * dt;
         _car.Z += _car.Vz * dt;
         _car.Y += _car.Vy * dt;
+        if (_car.Y < bumpHeight)
+        {
+            _car.Y = bumpHeight;
+            // Remove only the inward velocity; preserve travel along the road and takeoff.
+            var impulse = Math.Max(0, bumpSlopeX * _car.Vx + bumpSlopeZ * _car.Vz - _car.Vy) /
+                (1 + bumpSlopeX * bumpSlopeX + bumpSlopeZ * bumpSlopeZ);
+            _car.Vy += impulse;
+            _car.Vx -= bumpSlopeX * impulse;
+            _car.Vz -= bumpSlopeZ * impulse;
+        }
 
         pitchAcceleration -= _car.PitchRate * 0.8 + (contacts == 0 ? 0.16 : 0);
         rollAcceleration -= _car.RollRate * 0.8;
@@ -664,7 +696,7 @@ public sealed class GameSimulation : IGameSession
             _car.Vx * Math.Sin(_car.Yaw) + _car.Vz * Math.Cos(_car.Yaw),
             _car.Steer, _car.Boost, _car.Damage, _car.Grounded, _car.Boosting,
             [Lerp(_previous.FL, _car.FL, alpha), Lerp(_previous.FR, _car.FR, alpha),
-             Lerp(_previous.RL, _car.RL, alpha), Lerp(_previous.RR, _car.RR, alpha)]);
+             Lerp(_previous.RL, _car.RL, alpha), Lerp(_previous.RR, _car.RR, alpha)], _car.LateralSlip);
     }
 
     private static double Lerp(double a, double b, double t) => a + (b - a) * t;
@@ -672,7 +704,7 @@ public sealed class GameSimulation : IGameSession
 
     private static GhostPose Pose(in Vehicle car) => new(
         car.X, car.Y, car.Z, car.Yaw, car.Pitch, car.Roll, car.Vx * Math.Sin(car.Yaw) + car.Vz * Math.Cos(car.Yaw),
-        car.Steer, car.Boost, car.Damage, car.Grounded, car.Boosting, car.FL, car.FR, car.RL, car.RR);
+        car.Steer, car.Boost, car.Damage, car.Grounded, car.Boosting, car.FL, car.FR, car.RL, car.RR, car.LateralSlip);
 
     internal sealed class Racer
     {
@@ -690,6 +722,9 @@ public sealed class GameSimulation : IGameSession
         public double X, Y, Z, Vx, Vy, Vz, Yaw, Pitch, Roll, YawRate, PitchRate, RollRate;
         public double Steer, Boost, Damage, FL, FR, RL, RR;
         public bool Grounded, Boosting;
+        public DriftGrip Drift;
+
+        public readonly double LateralSlip => Vx * Math.Cos(Yaw) - Vz * Math.Sin(Yaw);
 
         public void SetSuspension(int index, double value)
         {

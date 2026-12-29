@@ -27,6 +27,7 @@ public sealed class StuntParkSession : IGameSession
     private readonly ModernLapGhost _ghost = new();
     private HardDrivingTrial? _trial;
     private StuntVector _position, _velocity, _forward, _up, _angularVelocity;
+    private DriftGrip _drift;
     private GhostPose _previous;
     private DriverInput _input;
     private string _phase = "ready";
@@ -192,7 +193,7 @@ public sealed class StuntParkSession : IGameSession
         _messageTime = Math.Max(0, _messageTime - dt);
         if (_messageTime == 0)
             _message = Hint();
-        _steer += Math.Clamp(_input.Steer - _steer, -3.2 * dt, 3.2 * dt);
+        _steer = DriftGrip.Steer(_steer, _input.Steer, 3.2, dt, Dot(_velocity, _forward), _onRoad ? Dot(_velocity, Right) : 0);
         var oldS = _s;
         var wasOnRoad = _onRoad;
         if (_onRoad)
@@ -243,7 +244,9 @@ public sealed class StuntParkSession : IGameSession
 
         var speed = _velocity.Length;
         var forwardSpeed = Dot(_velocity, _forward);
-        var yawRate = _steer * 1.35 / (1 + speed / 35) * Math.Clamp(forwardSpeed / 8, -1, 1);
+        var grip = Math.Min(21, _normalLoad * 1.65);
+        var turn = _steer * 1.35 / (1 + speed / 35) * Math.Clamp(forwardSpeed / 8, -1, 1);
+        var (yawRate, gripScale, brake) = _drift.Turn(dt, _input, _steer, forwardSpeed, Dot(_velocity, Right), turn, grip);
         _forward = _forward.Rotate(_up, yawRate * dt).OnPlane(_up).Unit;
         var right = Right;
         var sideSpeed = Dot(_velocity, right);
@@ -257,13 +260,12 @@ public sealed class StuntParkSession : IGameSession
         else if (!asksBoost)
             _boost = Math.Min(1, _boost + dt * 0.045);
         var drive = _input.Throttle * 8.8 * (1 - 0.5 * _damage) * gearing.Throttle;
-        if (_input.Brake > 0)
-            drive -= _input.Brake * (forwardSpeed > 1 ? 20 : 4.8 * Math.Clamp(1 + forwardSpeed / 9, 0, 1));
+        if (brake > 0)
+            drive -= brake * (forwardSpeed > 1 ? 20 : 4.8 * Math.Clamp(1 + forwardSpeed / 9, 0, 1));
         if (_boosting)
             drive += 10 * boostFraction * gearing.Boost;
         drive = Math.Clamp(drive, -_normalLoad * 1.7, _normalLoad * 1.7);
-        var grip = Math.Min(21, _normalLoad * 1.65);
-        var sideForce = Math.Clamp(-sideSpeed * 9, -grip, grip);
+        var sideForce = Math.Clamp(-sideSpeed * 9, -grip, grip) * gripScale;
         var rolling = 0.28 * Math.Clamp(forwardSpeed * 4, -1, 1);
         var acceleration = Gravity.OnPlane(_up) + _forward * (drive - rolling) +
             right * sideForce - _velocity * (0.0045 * speed);
@@ -398,6 +400,7 @@ public sealed class StuntParkSession : IGameSession
     private void Detach()
     {
         _onRoad = false;
+        _drift = default;
         _onFloor = false;
         _normalLoad = 0;
         _boosting = false;
@@ -522,6 +525,7 @@ public sealed class StuntParkSession : IGameSession
         _up = road.Normal;
         _forward = road.Along.OnPlane(_up).Unit;
         _velocity = _angularVelocity = default;
+        _drift = default;
         _gearbox?.ResetGear();
         _onRoad = true;
         _onFloor = _boosting = _loopArmed = _jumpInFlight = _jumpCounted = false;
@@ -645,7 +649,7 @@ public sealed class StuntParkSession : IGameSession
 
     private GhostPose Pose() => new(_position.X, _position.Y, _position.Z, _yaw, _pitch, _roll,
         Dot(_velocity, _forward), _steer, _boost, _damage, _onRoad || _onFloor, _boosting,
-        _fl, _fr, _rl, _rr);
+        _fl, _fr, _rl, _rr, Dot(_velocity, Right));
 
     private GameSnapshot CreateSnapshot(double alpha) => new(
         GhostPose.Interpolate(_previous, Pose(), alpha), null, _phase, RunTime, 1, 1, RunTime, _bestTime,
