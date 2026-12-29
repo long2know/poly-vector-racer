@@ -180,7 +180,7 @@ test('quality validation preserves the last valid selection and its shadow alloc
   assert.deepEqual(sizes, [2048, 1024]);
 });
 
-function styleFixture() {
+function styleFixture(Renderer = Graphics) {
   const shaders = new Set(), programs = new Set(), arrays = new Set();
   const fault = { compile: Infinity, link: Infinity, allocation: Infinity };
   let contextLost = false, currentProgram = null, programCount = 0;
@@ -227,7 +227,7 @@ function styleFixture() {
   const canvas = new EventTarget();
   canvas.getContext = name => name === 'webgl2' ? gl : null;
   return {
-    gl, shaders, programs, arrays, fault, graphics: new Graphics(canvas),
+    gl, shaders, programs, arrays, fault, graphics: new Renderer(canvas),
     get programCount() { return programCount; },
     loseContext() {
       contextLost = true;
@@ -318,6 +318,45 @@ test('disposing during the shared import cancels activation and frees retained m
   assert.equal(graphics.renderBackend, null);
   assert.equal(graphics.meshSources.size, 0);
   assert.equal(arrays.size, 0);
+});
+
+test('cancelling Outdoor releases late and ready-to-warm art without taking over the canvas', async t => {
+  const module = `data:text/javascript,${encodeURIComponent(`
+    const start = Promise.withResolvers(), decode = Promise.withResolvers();
+    export const started = start.promise, finish = decode.resolve;
+    export let releases = 0;
+    export async function loadOutdoorAssets(high, signal) {
+      start.resolve(signal);
+      await decode.promise;
+      return { dispose() { releases++; } };
+    }
+  `)}`;
+  const hook = registerHooks({
+    resolve(specifier, context, next) {
+      return specifier === './game-engine/outdoor.js' ? { url: module, shortCircuit: true } : next(specifier, context);
+    },
+  });
+  t.after(() => hook.deregister());
+  const engine = await import(module);
+  const { Graphics: Fresh } = await import('../../src/StuntRacer.Browser/wwwroot/engine/graphics.js?decode-test');
+  const { graphics } = styleFixture(Fresh);
+  graphics.setOutdoorScene('foundry');
+  const pending = graphics.setStyle('realistic');
+  const signal = await engine.started;
+  assert.equal(graphics.renderBackend, 'polygonal');
+  graphics.setStyle('polygonal');
+  assert.equal(signal.aborted, true);
+  assert.equal(await pending, false);
+  engine.finish();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(engine.releases, 1, 'late decode cannot be retained for a retired request');
+  const queued = graphics.setStyle('realistic');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(graphics.outdoorRequest.modules?.assets, 'the live request reached the frame boundary');
+  assert.equal(graphics.renderBackend, 'polygonal');
+  graphics.dispose();
+  assert.equal(await queued, false);
+  assert.equal(engine.releases, 2, 'teardown owns assets queued before the first warm frame');
 });
 
 test('context loss invalidates the Realistic resources and releases JavaScript mesh and receipt references', () => {
@@ -771,6 +810,19 @@ async function browserFixture(moduleUrl) {
     }
     const failedEngine = await selectEngine();
     const polygonalFallback = await read(fixtureDraws);
+    const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
+    let failedDecode, corrupt = true;
+    try {
+      Object.defineProperty(HTMLImageElement.prototype, 'src', { ...src, set(url) {
+        if (corrupt && url.startsWith('data:image/webp;')) {
+          corrupt = false;
+          url = 'data:image/webp;base64,AA==';
+        }
+        src.set.call(this, url);
+      } });
+      failedDecode = await selectEngine();
+    } finally { Object.defineProperty(HTMLImageElement.prototype, 'src', src); }
+    const decodeFallback = await read(fixtureDraws);
     const enabledEngine = await selectEngine();
     const methods = ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced'];
     let engineStack = null;
@@ -797,7 +849,7 @@ async function browserFixture(moduleUrl) {
     const sharedLoopDeck = await sampleDeck(false, sharedMesh, sharedActor);
     await graphics.setStyle('polygonal');
     const polygonalAfter = await read(fixtureDraws);
-    result.shared = { failedEngine, enabledEngine, deliveredEngine, engineStack, enginePixel, sharedGhost, sharedLoopDeck,
+    result.shared = { failedEngine, failedDecode, decodeFallback, enabledEngine, deliveredEngine, engineStack, enginePixel, sharedGhost, sharedLoopDeck,
       polygonalBefore, polygonalFallback, polygonalAfter, final: graphics.diagnostics(), error: gl.getError() };
     return result;
   } finally {
@@ -917,6 +969,11 @@ test('real WebGL2: styling, queue, shadows, transparency, flight depth and map r
       assert.match(shared.failedEngine.error, /outdoor\.js/);
       assert.equal(shared.failedEngine.engineLoading, false);
       assert.equal(shared.failedEngine.engineRenderCalls, 0);
+      assert.match(shared.failedDecode.error, /Cannot decode Outdoor/);
+      assert.equal(shared.failedDecode.renderBackend, 'polygonal');
+      assert.equal(shared.failedDecode.engineLoading, false);
+      assert.equal(shared.failedDecode.engineRenderCalls, 0);
+      assert.deepEqual(shared.decodeFallback, shared.polygonalBefore, 'a corrupt swatch leaves exact native pixels');
       assert.equal(shared.enabledEngine.style, 'realistic', shared.enabledEngine.error);
       assert.equal(shared.enabledEngine.renderBackend, 'game-engine');
       assert.equal(shared.enabledEngine.engineLoading, false);

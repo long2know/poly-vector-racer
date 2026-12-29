@@ -57,6 +57,31 @@ test('the active checkpoint frame spans the canonical interpolated edges and adv
   assert.ok([...matrix].every(Number.isFinite));
 });
 
+test('the Outdoor adapter receives the exact active vehicle draws, never ghost or pace-car wheels', () => {
+  const scene = new RaceScene({ mesh: geometry => geometry }, fixture());
+  const car = { x: 0, y: 12, z: 5, yaw: .2, pitch: 0, roll: 0, speed: 10, steer: .3, suspension: [.1, .8, .6, .3] };
+  for (const [phase, view, style, mode] of [
+    ['ready', 'cockpit', 'buggy', 'orbit'], ['racing', 'chase', 'coupe', 'chase'], ['paused', 'cockpit', 'ev6', 'cockpit'],
+  ]) {
+    scene.setVehicleStyle(style);
+    const { draws, camera, outdoor } = scene.update({ player: car, phase, impact: 0, lapTime: 3,
+      paceCar: { ...car, x: 3 }, ghost: { enabled: true, car: { ...car, x: -3 } } }, 1 / 60, view);
+    for (const key of ['track', 'land', 'props', 'road']) assert.equal(outdoor[key], scene[key], key);
+    assert.equal(outdoor.player, car);
+    assert.equal(outdoor.eye, camera.eye);
+    const rig = outdoor.vehicle;
+    assert.equal(rig.style, style);
+    assert.equal(rig.mode, mode);
+    assert.equal(rig.body, draws.find(d => d.mesh === (mode === 'cockpit' ? scene.cockpitBody : scene.car)));
+    assert.equal(rig.steering, draws.find(d => d.mesh === scene.steering));
+    assert.equal(new Set(rig.wheels).size, 4);
+    for (const draw of rig.wheels) {
+      assert.ok(draws.includes(draw) && draw.mesh === scene.playerWheel && draw.opacity === undefined);
+      assert.ok(Math.abs(draw.model[12] - car.x) < 1.5, 'must use the player axle');
+    }
+  }
+});
+
 test('only an actual enabled recorded ghost adds translucent non-shadowing car draws', () => {
   const scene = new RaceScene({ mesh: geometry => geometry }, fixture());
   const car = { x: 0, y: 12, z: 5, yaw: 0, pitch: 0, roll: 0, speed: 10, steer: 0, suspension: [0.5, 0.5, 0.5, 0.5] };

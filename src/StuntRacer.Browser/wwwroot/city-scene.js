@@ -198,10 +198,9 @@ export class CityScene extends RaceScene {
       model: pose([next.x, next.y, next.z], next.heading, 0, 0, [next.width, 1, 1]) });
     // The city race clock can include recovery penalties; the native fixed-step clock cannot.
     const tick = state.tick ?? 0;
-    frame.outdoor = { world: this.world, seconds: tick / 120,
+    frame.outdoor = { ...frame.outdoor, world: this.world, seconds: tick / 120,
       poseSeconds: Math.max(0, (tick - 1 + (state.alpha ?? 1)) / 120),
-      phase: state.phase, recoveries: state.recoveries ?? 0, player: state.player, eye: frame.camera.eye,
-      traffic, pedestrians };
+      recoveries: state.recoveries ?? 0, traffic, pedestrians };
     return frame;
   }
 

@@ -26,6 +26,7 @@ jobs:
           global-json-file: global.json
       - name: Run source and simulation tests
         run: |
+          bash scripts/restore-game-engine.sh
           npm test
           node --test tests/hosting/game-engine.test.mjs
           npm run test:simulation

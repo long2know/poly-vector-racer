@@ -5,15 +5,24 @@ function setReflected(target, [x, y, z]) {
 }
 
 export class RacerOutdoorRenderer {
-  constructor(GE, gl) {
+  constructor(GE, gl, assets) {
     this.GE = GE;
     this.gl = gl;
+    this.assets = assets;
     this.revision = GE.engineRevision;
   }
 
-  initialize(canvas, sceneKind, quality, sourceFor, createCityOutdoor) {
+  initialize(canvas, sceneKind, quality, sourceFor, { createCityOutdoor, createVehicles, createDetail }) {
     const GE = this.GE, high = quality === 'high';
     if (typeof this.revision !== 'string' || !this.revision) throw new Error('The shared outdoor renderer has no revision.');
+    this.sceneKind = sceneKind;
+    this.assets.setQuality(high);
+    const gl = this.gl;
+    this.nativeUnpack = [gl.UNPACK_FLIP_Y_WEBGL, gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, gl.UNPACK_ALIGNMENT,
+      gl.UNPACK_COLORSPACE_CONVERSION_WEBGL].map(key => [key, gl.getParameter(key)]);
+    // Three creates 3D placeholders before its first reset. Neither 2D transform is legal there.
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     this.renderer = GE.createWebGL(canvas, true, 1, 1);
     if (this.renderer.getContext() !== this.gl) throw new Error('The shared renderer did not inherit the game context.');
     this.renderer.debug.onShaderError = (gl, program) => {
@@ -28,18 +37,24 @@ export class RacerOutdoorRenderer {
     const { studio } = GE.createStudio(high);
     this.studio = studio;
     this.world.add(studio.root);
-    this.lighting = GE.createOutdoorLighting(this.world, this.renderer, { high, shadowRadius: sceneKind === 'meridian' ? 135 : 175 });
-    this.meshes = new RacerOutdoorMeshes(GE, studio.root, sourceFor, this.renderer, this.lighting, high);
-    this.outdoor = createCityOutdoor?.(GE, { studio, root: studio.root, high, lighting: this.lighting });
+    this.lighting = GE.createOutdoorLighting(this.world, this.renderer, { high, assets: this.assets });
+    this.meshes = new RacerOutdoorMeshes(GE, studio.root, sourceFor, this.renderer, this.lighting, high, this.assets);
+    const options = { studio, root: studio.root, high, lighting: this.lighting, assets: this.assets };
+    this.city = createCityOutdoor?.(GE, options);
+    this.vehicle = createVehicles(GE, options);
+    this.environment = createDetail(GE, options);
   }
 
   setQuality(quality) {
     const high = quality === 'high';
     if (this.studio.high === high) return;
     this.studio.high = high;
+    this.assets.setQuality(high);
     this.lighting.setQuality(high);
     this.meshes.setQuality(high);
-    this.outdoor?.setQuality?.(high);
+    this.city?.setQuality?.(high);
+    this.vehicle?.setQuality?.(high);
+    this.environment?.setQuality?.(high);
   }
 
   resetState() {
@@ -58,6 +73,20 @@ export class RacerOutdoorRenderer {
     gl.readBuffer(gl.BACK);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, null);
+    for (const [key, value] of this.nativeUnpack ?? []) gl.pixelStorei(key, value);
+  }
+
+  replaces(draw) {
+    if (this.city?.replaces(draw)) return true;
+    if (this.vehicle?.replaces(draw)) {
+      this.vehicleReplacedDraws++;
+      return true;
+    }
+    if (this.environment?.replaces(draw)) {
+      this.environmentReplacedDraws++;
+      return true;
+    }
+    return false;
   }
 
   prepare(draws, camera, seconds, outdoorFrame, width, height) {
@@ -73,12 +102,19 @@ export class RacerOutdoorRenderer {
     eye.updateProjectionMatrix();
     eye.updateMatrixWorld();
     const time = outdoorFrame?.seconds ?? seconds;
-    this.lighting.update(eye, this.target, camera.fogDistance ?? 920, time);
-    this.outdoor?.update(outdoorFrame, eye);
-    if (this.meshes.update(draws, this.outdoor) || this.outdoor && this.time !== time) {
+    this.lighting.update(eye, this.target, Math.min(camera.fogDistance ?? 920, 1250), time);
+    this.vehicle.update(outdoorFrame, eye);
+    this.city?.update(outdoorFrame, eye, this.vehicle?.rearViews?.());
+    this.environment.update(outdoorFrame, eye);
+    this.vehicleReplacedDraws = this.environmentReplacedDraws = 0;
+    const vehicle = outdoorFrame?.vehicle;
+    if (this.meshes.update(draws, this, outdoorFrame) || this.time !== time ||
+        this.vehicleStyle !== vehicle?.style || this.mode !== vehicle?.mode) {
       this.renderer.shadowMap.needsUpdate = true;
     }
     this.time = time;
+    this.vehicleStyle = vehicle?.style;
+    this.mode = vehicle?.mode;
   }
 
   async warm(draws, camera, seconds, outdoorFrame, width, height, signal) {
@@ -122,7 +158,8 @@ export class RacerOutdoorRenderer {
       this.height = height;
     }
     this.prepare(draws, camera, seconds, outdoorFrame, width, height);
-    this.outdoor?.renderReflections(this.renderer, this.world, outdoorFrame);
+    this.city?.renderReflections(this.renderer, this.world, outdoorFrame);
+    this.vehicle?.renderMirrors?.(this.renderer, this.world, this.time, outdoorFrame?.phase !== 'racing');
     this.draw();
     this.hasRendered = true;
   }
@@ -135,14 +172,34 @@ export class RacerOutdoorRenderer {
       engineDrawCalls: calls, engineMeshDrawCalls: this.meshes.drawCalls, engineTriangles: triangles,
       engineCamera: { eye: eye.position.toArray(), target: this.target.toArray(), up: eye.up.toArray(),
         fov: eye.fov, near: eye.near, far: eye.far, aspect: eye.aspect },
-      outdoor: this.outdoor?.diagnostics?.() ?? null,
+      outdoor: this.vehicleStyle ? {
+        active: true, seconds: this.time, ...this.city?.diagnostics(),
+        vehicle: { style: this.vehicleStyle, mode: this.mode, ...this.vehicle.diagnostics?.() },
+        environment: { kind: this.sceneKind, ...this.environment.diagnostics?.() },
+        vehicleReplacedDraws: this.vehicleReplacedDraws, environmentReplacedDraws: this.environmentReplacedDraws,
+      } : null,
     };
   }
 
   dispose() {
-    this.outdoor?.dispose();
+    // Three r183's shared BRDF texture retains each renderer's dispose listener.
+    // Release it once, before disposing the materials removes their uniforms.
+    let lut;
+    this.world?.traverse(({ material }) => {
+      if (lut || !material) return;
+      for (const item of Array.isArray(material) ? material : [material]) {
+        if (!item) continue;
+        const texture = this.renderer.properties?.get(item)?.uniforms?.dfgLUT?.value;
+        if (texture?.name === 'DFG_LUT') { lut = texture; break; }
+      }
+    });
+    lut?.dispose();
+    this.vehicle?.dispose();
+    this.environment?.dispose();
+    this.city?.dispose();
     this.meshes?.dispose();
     this.lighting?.dispose();
+    this.assets.dispose();
     this.world?.clear();
     this.yieldToNative();
     this.renderer?.dispose();

@@ -417,18 +417,21 @@ export class RaceScene {
     const body = pose(position, car.yaw, car.pitch, car.roll, rig);
     this.spin += car.speed * dt / 0.52;
     this.orbit += dt;
+    const bodyDraw = { mesh: !ready && mode === 'cockpit' ? this.cockpitBody : this.car, model: body };
+    const steeringDraw = { mesh: this.steering, model: multiply(body, pose([0, 0.49, 0.38], 0, 0.18, -car.steer * 1.1)) };
     const draws = [{ mesh: this.land, shadow: false }, { mesh: this.props }, { mesh: this.road },
-      { mesh: !ready && mode === 'cockpit' ? this.cockpitBody : this.car, model: body },
-      { mesh: this.steering, model: multiply(body, pose([0, 0.49, 0.38], 0, 0.18, -car.steer * 1.1)) }];
+      bodyDraw, steeringDraw];
     if (this.loopDeckDraws) draws.push(...this.loopDeckDraws);
     if (this.courseScenery) draws.push({ mesh: this.courseScenery, shadow: false });
+    const wheels = [];
     for (let i = 0; i < 4; i++) {
       const side = i % 2 ? 1 : -1, z = i < 2 ? 1.3 : -1.22;
       const compression = car.suspension?.[i] ?? 0.5;
-      draws.push({ mesh: this.playerWheel, model: multiply(body,
+      wheels.push({ mesh: this.playerWheel, model: multiply(body,
         pose([side * 1.06, -0.48 + (compression - 0.5) * 0.24, z],
           i < 2 ? car.steer * 0.35 : 0, -this.spin, 0)) });
     }
+    draws.push(...wheels);
     if (car.boosting) draws.push({ mesh: this.flame, model: body, shadow: false });
     if (state.paceCar) {
       const pace = state.paceCar;
@@ -500,7 +503,12 @@ export class RaceScene {
       target: this.cameraTarget, up, fov,
       logarithmicDepth: spatial,
     };
-    return { draws, camera };
+    const outdoor = {
+      track: this.track, land: this.land, props: this.props, road: this.road,
+      player: car, phase: state.phase, eye: camera.eye,
+      vehicle: { style: this.vehicleStyle, mode: activeMode, body: bodyDraw, steering: steeringDraw, wheels },
+    };
+    return { draws, camera, outdoor };
   }
 
   checkpointFrame(progress) {

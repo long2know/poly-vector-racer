@@ -180,6 +180,14 @@ body[data-experience="seattle-drive"] #map-start { opacity: .6; }
 .race-event { position: absolute; top: 20%; left: 50%; transform: translateX(-50%); font-size: 12px; font-weight: 700; font-style: italic; letter-spacing: 3px; color: #ffe4ab; text-shadow: 0 1px 5px #0e2018cc; text-align: center; }
 .ghost-status { position: absolute; left: 4%; top: 78px; color: #e2c7ff; font-size: 8px; letter-spacing: 1px; text-shadow: 0 1px 5px #13221a; }
 .driving-guidance { position: absolute; left: 50%; top: 65%; transform: translate(-50%, -50%); display: flex; align-items: center; gap: 14px; max-width: min(390px, 55vw); padding: 10px 15px; background: #10231cdb; border-left: 2px solid var(--orange); text-shadow: 0 1px 3px #03110b; }
+body[data-experience="free-roam"]:not([data-touch="on"]):has(#graphics-style option[value="realistic"]:checked) .driving-guidance {
+  left: 4%; top: 72px; transform: none;
+}
+@media (min-width: 960px) {
+  body[data-experience="free-roam"][data-camera="chase"]:not([data-touch="on"]):has(#graphics-style option[value="realistic"]:checked) .driving-guidance {
+    left: auto; right: calc(4% + 174px); top: 10px;
+  }
+}
 .driving-guidance strong, .driving-guidance span:not(.route-arrow) { display: block; font-size: 9px; letter-spacing: 1px; line-height: 1.6; }
 .driving-guidance span:not(.route-arrow) { color: #c1d5b2; font-size: 8px; }
 .route-arrow { color: #b6f66d; font-size: 29px; line-height: 1; min-width: 20px; text-align: center; }

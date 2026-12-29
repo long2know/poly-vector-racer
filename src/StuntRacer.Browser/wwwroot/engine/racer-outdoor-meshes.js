@@ -1,4 +1,12 @@
-function convertGeometry(GE, data, count) {
+function groundProfile(id, role) {
+  const legacy = id & 15, finish = id >> 4;
+  if (legacy === 1 || legacy === 12 || (legacy >= 6 && legacy <= 11)) return 'asphalt';
+  if (legacy === 3 || finish === 1) return 'grass';
+  if (legacy === 13 || (id === 0 && role === 'road')) return 'marking';
+  if (finish === 6 || finish === 3 || legacy === 14 || (id === 0 && role === 'land')) return 'concrete';
+}
+
+function convertGeometry(GE, data, count, role) {
   count -= count % 3;
   const compact = data instanceof ArrayBuffer;
   const floats = compact ? new Float32Array(data) : data;
@@ -22,7 +30,8 @@ function convertGeometry(GE, data, count) {
   }
   for (let i = 0; i < count; i += 3) {
     const material = materialAt(i), first = starts.get(material);
-    const period = (material >> 4) === 5 ? .65 : (material & 15) === 1 ? 1.8 : 2.4;
+    // Outdoor ground profiles measure cracks, grass clumps and pool swatches in metres.
+    const period = groundProfile(material, role) ? 1 : (material >> 4) === 5 ? .65 : 2.4;
     starts.set(material, first + 3);
     // S reflects Z: reverse the triangle once, without changing its diagonal or vertex data.
     for (let offset = 0; offset < 3; offset++) {
@@ -51,7 +60,7 @@ function convertGeometry(GE, data, count) {
   }
   geometry.computeBoundingSphere();
   const materials = [...groups.keys()];
-  return { geometry, materials, vehicle: materials.some(material => (material >> 4) === 5),
+  return { geometry, materials, role, vehicle: materials.some(material => (material >> 4) === 5),
     variants: new Map(), instances: [], used: 0 };
 }
 
@@ -80,8 +89,8 @@ export class RacerOutdoorMeshes {
   drawCalls = 0;
   onDraw = () => { this.drawCalls++; };
 
-  constructor(GE, root, sourceFor, renderer, lighting, high) {
-    Object.assign(this, { GE, root, sourceFor, renderer, lighting });
+  constructor(GE, root, sourceFor, renderer, lighting, high, assets) {
+    Object.assign(this, { GE, root, sourceFor, renderer, lighting, assets });
     this.hidden = new GE.MeshBasicMaterial({ visible: false });
     this.setQuality(high);
   }
@@ -104,8 +113,9 @@ export class RacerOutdoorMeshes {
     return this.textures.get(profile);
   }
 
-  material(id, side, opacity, glazing) {
-    const key = `${id}/${side}/${opacity}/${glazing}`;
+  material(id, side, opacity, glazing, role) {
+    const ground = groundProfile(id, role);
+    const key = `${id}/${side}/${opacity}/${glazing}/${ground ?? ''}`;
     const cached = this.materials.get(key);
     if (cached) return cached;
     const GE = this.GE, legacy = id & 15, finish = id >> 4;
@@ -125,15 +135,21 @@ export class RacerOutdoorMeshes {
         clearcoat: 1, clearcoatRoughness: .12 });
     } else {
       let roughness = .86, metalness = 0;
-      if (legacy === 1 || legacy === 12 || (legacy >= 6 && legacy <= 11)) {
-        roughness = .92; profile = 'concrete'; strength = .75;
-      } else if (legacy === 13) {
+      if (ground === 'asphalt') {
+        roughness = .79; profile = 'concrete'; strength = .57;
+      } else if (ground === 'grass') {
+        // The legacy land vertices already contain a green albedo; keep just their relative tint.
+        common.color = new GE.Color(3.75, 2.85, 4.4);
+        roughness = .93;
+      } else if (ground === 'marking') {
         roughness = .72; profile = 'paint'; strength = .30;
       } else if (legacy === 5) {
         roughness = .24; metalness = .30;
-      } else if (finish === 6 || finish === 3 || legacy === 14) {
+      } else if (ground === 'concrete') {
         profile = 'concrete'; strength = .60;
       } else if (finish === 2) {
+        common.map = this.assets.plaster;
+        common.color = new GE.Color(1.9, 1.9, 1.9);
         profile = 'plaster'; strength = .55;
       } else if (legacy === 2) {
         roughness = .48; metalness = .52; profile = 'metal'; strength = .35;
@@ -141,11 +157,12 @@ export class RacerOutdoorMeshes {
       material = new GE.MeshStandardMaterial({ ...common, roughness, metalness });
     }
     if (profile) GE.applyOutdoorResponse(material, this.response(profile), this.response('weather'), strength);
+    if (ground) GE.applyOutdoorGround(material, this.assets, ground);
     this.materials.set(key, material);
     return material;
   }
 
-  update(draws, outdoor) {
+  update(draws, outdoor, frame) {
     const GE = this.GE;
     let shadowChanged = false;
     for (const record of this.records.values()) record.used = 0;
@@ -156,7 +173,8 @@ export class RacerOutdoorMeshes {
       if (!record) {
         const source = this.sourceFor(mesh);
         if (!source) continue;
-        record = convertGeometry(GE, source, mesh.count);
+        const role = mesh === frame?.road ? 'road' : mesh === frame?.land ? 'land' : null;
+        record = convertGeometry(GE, source, mesh.count, role);
         this.records.set(mesh, record);
       }
       const side = face === 'front' ? GE.FrontSide : face === 'back' ? GE.BackSide : GE.DoubleSide;
@@ -165,7 +183,7 @@ export class RacerOutdoorMeshes {
       if (!variant) {
         const glass = id => record.vehicle && (id >> 4) === 4;
         variant = {
-          solid: record.materials.map(id => glass(id) ? this.hidden : this.material(id, side, opacity, false)),
+          solid: record.materials.map(id => glass(id) ? this.hidden : this.material(id, side, opacity, false, record.role)),
           glass: record.materials.some(glass)
             ? record.materials.map(id => glass(id) ? this.material(id, side, opacity, true) : this.hidden) : null,
         };

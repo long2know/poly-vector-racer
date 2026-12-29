@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { relative, resolve } from 'node:path';
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { relative, resolve, sep } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
-const root = resolve('artifacts/shared-realistic');
+const root = resolve(process.env.EVIDENCE_ROOT ?? 'artifacts/shared-realistic');
 const legacyRevision = 'c8e4d923999a379c984e00014628a96e4227ae4f';
 const viewport = { width: 1280, height: 720, deviceScaleFactor: 1, mobile: false };
 const fps = 30;
@@ -30,6 +30,7 @@ const observe = 'stuntRacer.observe()';
 const args = process.env;
 const label = args.EVIDENCE_VARIANT ?? 'legacy';
 const pipeline = args.EVIDENCE_PIPELINE ?? 'all';
+const visualGpuDrain = args.EVIDENCE_GPU_DRAIN === '1';
 const base = new URL(args.STUNT_URL ?? 'http://127.0.0.1:5297/stunt-car-racer/');
 const bundle = resolve(args.EVIDENCE_BUNDLE ??
   `${root}/builds/baseline-c8e4d923/src/StuntRacer.Browser/bin/Release/net10.0/browser-wasm/AppBundle`);
@@ -40,6 +41,12 @@ const chromeFlags = ['--headless=new', '--ozone-platform=headless', '--use-gl=an
     ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']),
   ...(args.EVIDENCE_CHROME_NO_SANDBOX === '1' ? ['--no-sandbox'] : [])];
 const out = resolve(root, backend, label);
+// An isolated comparison can replay another complete engine run instead of the original renderer.
+const referenceDir = resolve(args.EVIDENCE_REFERENCE_DIR || `${root}/${backend}/legacy`);
+if (args.EVIDENCE_REFERENCE_DIR) {
+  assert.notEqual(root, resolve('artifacts/shared-realistic'), 'Set an isolated EVIDENCE_ROOT for an alternate reference');
+  assert.ok(out !== referenceDir && resolve(root, backend, 'shared') !== referenceDir, 'Do not overwrite the reference run');
+}
 const assets = ['index.html', 'main.js', 'scene.js', 'city-scene.js', 'styles.css', 'engine/graphics.js',
   '_framework/dotnet.js', '_framework/dotnet.boot.js', '_framework/dotnet.native.wasm',
   '_framework/StuntRacer.Browser.wasm', '_framework/StuntRacer.Core.wasm'];
@@ -144,9 +151,15 @@ async function provenance() {
   assert.ok(['http:', 'https:'].includes(base.protocol) && !base.username && !base.password);
   const health = await (await fetch(new URL('/healthz', base))).json();
   assert.equal(health.baseUrl, base.pathname.slice(0, -1));
-  const files = assets.concat(label !== 'legacy' ? ['engine/racer-outdoor.js', 'engine/racer-outdoor-meshes.js',
-    'engine/city-outdoor.js', 'engine/game-engine/outdoor.json', 'engine/game-engine/outdoor.js'] : []);
-  const hosted = Object.fromEntries(await Promise.all(files.map(async name => {
+  // Fingerprint the selected build, not the checkout: earlier releases have different scene modules.
+  const files = new Set(assets);
+  if (label !== 'legacy') {
+    for (const file of ['engine/racer-outdoor.js', 'engine/racer-outdoor-meshes.js', 'engine/city-outdoor.js',
+      'engine/game-engine/outdoor.json', 'engine/game-engine/outdoor.js']) files.add(file);
+  }
+  for (const file of (await readdir(bundle, { recursive: true })).sort())
+    if (file.endsWith('.js')) files.add(file.split(sep).join('/'));
+  const hosted = Object.fromEntries(await Promise.all([...files].map(async name => {
     const bytes = await readFile(resolve(bundle, name));
     const response = await fetch(new URL(name, base), { redirect: 'error' });
     assert.equal(response.status, 200, `hosted ${name}`);
@@ -168,12 +181,61 @@ async function provenance() {
     bundle: local(bundle), served: base.href, assets: hosted, ...(engine && { engine }) };
 }
 
+function scriptDigests(build, name, responses) {
+  const hashes = {};
+  for (const { path, status } of responses) {
+    const script = path.split('?')[0];
+    if (!script.endsWith('.js')) continue;
+    assert.equal(status, 200, `${name}: loading ${script}`);
+    assert.ok(Object.hasOwn(build.assets, script), `${name}: unverified script ${script}`);
+    hashes[script] = build.assets[script].sha256;
+  }
+  checkScripts(build, label, name, hashes);
+  return hashes;
+}
+
+function checkScripts(build, variant, name, hashes) {
+  // Older completed references predate the vehicle layers and per-view script receipts.
+  if (!hashes && !build.assets['engine/racer-vehicles.js']) return;
+  assert.ok(hashes, `${name}: missing script digests`);
+  const required = ['main.js', 'engine/graphics.js'];
+  for (const script of Object.keys(build.assets)) {
+    const common = script === 'engine/game-engine/outdoor.js' || script.startsWith('engine/racer-vehicle');
+    const foundry = script.startsWith('engine/foundry-');
+    const meridian = script === 'engine/city-outdoor.js' || script.startsWith('engine/meridian-');
+    if (variant === 'shared' && (common || (profiles[name].city ? meridian : foundry))) required.push(script);
+    if (variant === 'polygonal' && (common || foundry || meridian))
+      assert.ok(!Object.hasOwn(hashes, script), `${name}: Polygonal loaded Realistic script ${script}`);
+  }
+  for (const script of required) assert.ok(Object.hasOwn(hashes, script), `${name}: browser did not load ${script}`);
+  for (const [script, digest] of Object.entries(hashes))
+    assert.equal(digest, build.assets[script]?.sha256, `${name}: script digest mismatch for ${script}`);
+}
+
 // All hooks below are capture-only. Time drives the existing RAF/WASM entry point; the pad drives
 // the game's normal Input reader. No simulation, renderer state or physics snapshot is overwritten.
-function installCaptureClock() {
+function installCaptureClock(drainGpu = false) {
   const nativeFrame = globalThis.requestAnimationFrame.bind(globalThis);
   const queue = new Map();
   let id = 0, scheduled = false, locked = false, stamp = 0;
+  // Fence behind the game's own receipts without consuming them or firing another simulation callback.
+  async function drain() {
+    const gl = document.getElementById('game').getContext('webgl2');
+    const fence = gl?.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!fence) throw new Error(`Cannot create visual capture GPU fence at ${stamp} ms`);
+    try {
+      gl.flush();
+      const deadline = performance.now() + 5000;
+      while (performance.now() < deadline) {
+        if (gl.isContextLost()) throw new Error(`WebGL context lost during visual capture at ${stamp} ms`);
+        const status = gl.clientWaitSync(fence, 0, 0);
+        if (status === gl.ALREADY_SIGNALED || status === gl.CONDITION_SATISFIED) return;
+        if (status !== gl.TIMEOUT_EXPIRED) throw new Error(`Visual capture GPU wait failed (${status}) at ${stamp} ms`);
+        await new Promise(resolve => setTimeout(resolve, 1));
+      }
+      throw new Error(`Visual capture GPU fence timed out after 5 s at ${stamp} ms`);
+    } finally { gl.deleteSync(fence); }
+  }
   function deliver() {
     scheduled = false;
     const batch = [...queue.keys()];
@@ -196,12 +258,21 @@ function installCaptureClock() {
     buttons: Array.from({ length: 17 }, () => ({ value: 0, pressed: false })) };
   Object.defineProperty(navigator, 'getGamepads', { value: () => [pad] });
   globalThis.__evidenceClock = {
-    lock: () => { locked = true; },
+    lock() {
+      locked = true;
+      if (drainGpu) return drain();
+    },
     step(ms, [steer, throttle, brake]) {
       pad.axes[0] = steer ? Math.sign(steer) * (.13 + .87 * Math.abs(steer)) : 0;
       pad.buttons[7] = { value: throttle, pressed: throttle > .5 };
       pad.buttons[6] = { value: brake, pressed: brake > .5 };
-      return new Promise(resolve => nativeFrame(() => { stamp += ms; deliver(); resolve(); }));
+      return new Promise((resolve, reject) => nativeFrame(() => {
+        try {
+          stamp += ms;
+          deliver();
+          resolve(drainGpu ? drain() : undefined);
+        } catch (error) { reject(error); }
+      }));
     },
   };
 }
@@ -463,7 +534,7 @@ async function capture(cdp, name, profile) {
   const path = resolve(out, name);
   await mkdir(path, { recursive: true });
   const file = resolve(path, 'drive.mp4');
-  const referencePath = resolve(root, backend, 'legacy', name, 'frames.json');
+  const referencePath = resolve(referenceDir, name, 'frames.json');
   const reference = label === 'legacy' ? null : await readJson(referencePath);
   if (reference) {
     assert.deepEqual(reference.profile, profile);
@@ -483,7 +554,7 @@ async function capture(cdp, name, profile) {
       return submitted;
     };
     (${installReplayDriver})(${Boolean(profile.city)});
-    globalThis.__evidenceClock.lock();
+    await globalThis.__evidenceClock.lock();
   })()`);
   await click('start-button');
   const step = input => `__evidenceClock.step(${1000 / fps}, ${JSON.stringify(input)})`;
@@ -570,7 +641,7 @@ async function capture(cdp, name, profile) {
       for (const cue of profile.city ? ['vehicle-detail', 'turn', 'traffic-ahead', 'traffic-pass'] : ['vehicle-detail', 'jump', 'turn'])
         assert.ok(stills[cue], `${name} did not exercise ${cue}; see ${local(path)}/frames.json`);
     }
-    return { name, profile, inputHash, stateHash, cameraHash, match, identity, stills,
+    return { name, profile, inputHash, stateHash, cameraHash, match, identity, stills, gpuDrain: visualGpuDrain,
       uniqueImages: seen.size, actualSubmissions: submissions.size,
       ...(!scout && { frameJson: local(resolve(path, 'frames.json')), frameSha256: hash(report), video: local(file),
         videoSha256: sha(await readFile(file)), ffprobe: verified }) };
@@ -643,13 +714,14 @@ async function timing(cdp, name, profile, quality) {
   } finally { await key('KeyW', false); }
 }
 
-async function verifyVariant(variant) {
-  const report = await readJson(resolve(root, backend, variant, 'report.json'));
+async function verifyVariant(variant, directory = resolve(root, backend, variant)) {
+  const report = await readJson(resolve(directory, 'report.json'));
   assert.ok(report.completed && report.variant === variant && report.hardware === backend, `incomplete ${variant} report`);
   assert.deepEqual(report.viewport, viewport);
   for (const name of scenarios) {
     const view = report.visual.find(v => v.name === name);
     assert.ok(view?.videoSha256 && view.frameSha256, `missing ${variant} ${name} capture digests; recapture this view`);
+    checkScripts(report.build, variant, name, view.scriptSha256);
     assert.equal(sha(await readFile(view.video)), view.videoSha256, view.video);
     const trace = await readJson(view.frameJson);
     assert.equal(hash(trace), view.frameSha256, view.frameJson);
@@ -669,6 +741,7 @@ async function verifyVariant(variant) {
     for (const quality of ['high', 'balanced']) {
       const trial = report.timing.find(t => t.name === name && t.quality === quality);
       assert.ok(trial?.completed > 0 && trial.samples.length === measureSeconds + 1, `missing ${variant} ${name} ${quality} F3 trial`);
+      checkScripts(report.build, variant, name, trial.scriptSha256);
       assert.equal(trial.identity.renderer, view.identity.renderer);
       assert.deepEqual(trial.identity.resolution, view.identity.resolution);
       assert.equal(trial.identity.engineRevision, view.identity.engineRevision);
@@ -678,7 +751,8 @@ async function verifyVariant(variant) {
 }
 
 async function compare() {
-  const inputs = await Promise.all(Object.keys(styles).map(verifyVariant));
+  const reference = args.EVIDENCE_REFERENCE_DIR ? 'shared' : 'legacy';
+  const inputs = await Promise.all([verifyVariant(reference, referenceDir), verifyVariant('shared'), verifyVariant('polygonal')]);
   assert.deepEqual(inputs[1].build, inputs[2].build, 'engine and Polygonal clips must run from the same candidate build');
   for (const report of inputs.slice(1)) {
     for (const field of ['gpu', 'browser', 'chromeFlags'])
@@ -700,7 +774,8 @@ async function compare() {
       assert.equal(view.identity.renderer, legacy.identity.renderer);
     }
     const file = resolve(comparisonDir, `${name}.mp4`);
-    const labels = ['Legacy Realistic', 'Engine Realistic', 'Polygonal'];
+    const labels = reference === 'shared' ? ['Previous Realistic', 'Current Realistic', 'Polygonal']
+      : ['Legacy Realistic', 'Engine Realistic', 'Polygonal'];
     const caption = name.startsWith('foundry') ? `Foundry Heights / ${profiles[name].camera}` : 'Meridian City / City Cruise';
     const filter = scale => views.map((_, i) => `[${i}:v]scale=${640 * scale}:${360 * scale},` +
       `pad=${640 * scale}:${390 * scale}:0:${30 * scale}:color=0x121212,` +
@@ -735,7 +810,8 @@ async function compare() {
   await writeJson(resolve(comparisonDir, 'report.json'), {
     hardware: backend, gpu: inputs[0].gpu, browser: inputs[0].browser, chromeFlags: inputs[0].chromeFlags,
     viewport, comparisons: outputs, reel: { video: local(reel), sha256: sha(await readFile(reel)), ffprobe: verified },
-    timing: inputs.map(report => ({ variant: report.variant, trials: report.timing })),
+    timing: inputs.map((report, index) => ({
+      variant: index === 0 && reference === 'shared' ? 'previous' : report.variant, trials: report.timing })),
   });
 }
 
@@ -769,21 +845,35 @@ async function run() {
       for (const field of ['variant', 'hardware', 'gpu', 'browser', 'chromeFlags', 'viewport', 'build'])
         assert.deepEqual(report[field], existing[field], `cannot mix ${field} across runs; recapture the complete variant`);
     }
-    const requests = [];
+    const requests = [], requestedScripts = new Set();
+    cdp.on('Network.requestWillBeSent', ({ request }) => {
+      if (!request.url.startsWith(base.href)) return;
+      const script = request.url.slice(base.href.length).split('?')[0];
+      if (script.endsWith('.js') && Object.hasOwn(build.assets, script)) requestedScripts.add(script);
+    });
     cdp.on('Network.responseReceived', ({ response }) => {
       if (response.url.startsWith(base.href)) requests.push({ path: response.url.slice(base.href.length), status: response.status });
     });
     report.browserResponses = requests;
+    async function recordView(runView) {
+      const start = requests.length;
+      requestedScripts.clear();
+      const view = await runView();
+      view.scriptSha256 = scriptDigests(build, view.name, requests.slice(start));
+      for (const script of requestedScripts)
+        assert.ok(Object.hasOwn(view.scriptSha256, script), `${view.name}: no verified response for ${script}`);
+      return view;
+    }
     if (['all', 'timing'].includes(pipeline)) {
       for (const name of scenarios) for (const quality of ['high', 'balanced']) {
-        report.timing.push(await timing(cdp, name, profiles[name], quality));
+        report.timing.push(await recordView(() => timing(cdp, name, profiles[name], quality)));
         await writeJson(reportPath, report);
       }
     }
     if (pipeline !== 'timing') {
-      await cdp.call('Page.addScriptToEvaluateOnNewDocument', { source: `(${installCaptureClock})()` });
+      await cdp.call('Page.addScriptToEvaluateOnNewDocument', { source: `(${installCaptureClock})(${visualGpuDrain})` });
       for (const name of scenarios) {
-        report.visual.push(await capture(cdp, name, profiles[name]));
+        report.visual.push(await recordView(() => capture(cdp, name, profiles[name])));
         await writeJson(reportPath, report);
       }
     }
