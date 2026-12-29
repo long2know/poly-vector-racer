@@ -5,6 +5,7 @@ const diag = 'stuntRacer.diagnostics()';
 const dialog = 'document.getElementById("help-dialog")';
 const selector = 'document.getElementById("graphics-style")';
 const styleStatus = 'document.getElementById("graphics-style-status")';
+const styleKey = 'poly-vector-racer.visualStyle';
 
 function changedPixels(first, second) {
   assert.equal(first.length, second.length);
@@ -16,10 +17,11 @@ function changedPixels(first, second) {
   return changed / (first.length / 4);
 }
 
-export async function verifyGraphicsStyle({ evaluate, observe, waitFor, click, touchTap, select, tap, key,
+export async function verifyGraphicsStyle({ evaluate, observe, waitFor, reload, click, touchTap, select, tap, key,
   driveUntil, setPhone, screenshot }) {
   const initial = await evaluate(diag);
   const portal = await evaluate('document.getElementById("portal-link").href');
+  const savedStyle = () => evaluate(`localStorage.getItem("${styleKey}")`);
   const openSettings = async (activate = () => tap('KeyH')) => {
     await activate();
     await waitFor(`${dialog}.open`);
@@ -47,9 +49,9 @@ export async function verifyGraphicsStyle({ evaluate, observe, waitFor, click, t
     } else assert.equal(engineRevision, null, 'inactive engine revisions cannot be presented as active');
     return actual;
   };
-  const chooseStyle = async style => {
+  const chooseStyle = async (style, quality = 'balanced') => {
     await select('graphics-style', style);
-    return expectStyle(style, 'balanced');
+    return expectStyle(style, quality);
   };
   function expectDetail(outdoor, kind) {
     assert.ok(outdoor?.vehicle.active && outdoor.environment.active, `missing active ${kind} detail`);
@@ -68,7 +70,7 @@ export async function verifyGraphicsStyle({ evaluate, observe, waitFor, click, t
   };
 
   // Observe submitted frames without swallowing the city payload or simulation clock.
-  await evaluate(`(async () => {
+  const probeFrames = () => evaluate(`(async () => {
     const { Graphics } = await import(new URL("./engine/graphics.js", location.href));
     const render = Graphics.prototype.render, probe = globalThis.__styleProbe = { count: 0 };
     Graphics.prototype.render = function(...args) {
@@ -143,6 +145,38 @@ export async function verifyGraphicsStyle({ evaluate, observe, waitFor, click, t
   })()`);
 
   await expectStyle('polygonal', 'high');
+  const defaults = await controls();
+  const reloadStyle = async style => {
+    await reload();
+    await probeFrames();
+    const { renderBackend } = await expectStyle(style, 'high');
+    assert.deepEqual(await controls(), defaults, 'only Visual Style should follow the player into a new document');
+    const frame = style === 'realistic' ? await checkSharedFrames('remembered Realistic') : await sampleFrame();
+    if (style === 'realistic') expectDetail(frame.outdoor, 'foundry');
+    else {
+      assert.equal(frame.matrix?.length, 16, 'the new document must submit a native WebGL projection');
+      assert.equal(frame.engineRenderCalls, 0, 'Polygonal must not activate Outdoor after reload');
+      assert.equal(frame.outdoor, null);
+      assert.equal(await evaluate(`${styleStatus}.textContent`), '', 'Polygonal is not a failed Realistic warmup');
+    }
+    return { renderBackend, submittedFrames: frame.submittedFrames, engineRenderCalls: frame.engineRenderCalls,
+      engineMeshDrawCalls: frame.engineMeshDrawCalls };
+  };
+  await openSettings();
+  await select('graphics-quality', 'balanced');
+  await select('controller-layout', 'joystick');
+  await chooseStyle('realistic');
+  await waitFor(`${diag}.engineRenderCalls > 0`);
+  await closeSettings();
+  const reloads = { realistic: await reloadStyle('realistic') };
+  assert.equal(await savedStyle(), 'realistic', 'the choice must outlive the browser tab');
+  await openSettings();
+  await chooseStyle('polygonal', 'high');
+  await closeSettings();
+  reloads.polygonal = await reloadStyle('polygonal');
+  await evaluate(`localStorage.setItem("${styleKey}", "not-realistic")`);
+  reloads.corrupt = await reloadStyle('polygonal');
+
   await openSettings();
   await tap('Tab');
   assert.equal(await evaluate('document.activeElement?.id'), 'graphics-style', 'Visual Style is keyboard reachable');
@@ -181,14 +215,16 @@ export async function verifyGraphicsStyle({ evaluate, observe, waitFor, click, t
         select.value = 'realistic';
         select.dispatchEvent(new Event('change', { bubbles: true }));
         const { visualStyle, renderBackend, engineLoading } = ${diag};
-        return { selection: select.value, busy: select.getAttribute('aria-busy'), visualStyle, renderBackend, engineLoading };
+        return { selection: select.value, busy: select.getAttribute('aria-busy'), visualStyle, renderBackend, engineLoading,
+          saved: localStorage.getItem("${styleKey}") === 'realistic' };
       })()`);
       assert.deepEqual(preparing, { selection: 'polygonal', busy: 'true', visualStyle: 'polygonal',
-        renderBackend: 'polygonal', engineLoading: true }, 'the selector cannot advertise the pending engine');
+        renderBackend: 'polygonal', engineLoading: true, saved: false }, 'do not advertise or save the pending engine');
       await waitFor(`${styleStatus}.checkVisibility() && /Realistic.*Using Polygonal/i.test(${styleStatus}.textContent)`);
       assert.equal(await evaluate('__styleProbe.fault'), true, 'a real engine shader warmup was attempted and rejected');
     } finally { await evaluate('delete document.getElementById("game").getContext("webgl2").shaderSource'); }
     await expectStyle('polygonal', 'balanced');
+    assert.notEqual(await savedStyle(), 'realistic', 'a failed warmup must not save Realistic');
     assert.deepEqual(await observe(), paused, 'a warmup failure must not alter the paused WASM snapshot');
     const fallback = await sampleFrame();
     assert.deepEqual(fallback.pixels, before.pixels, 'a failed warmup must leave the actual Polygonal back buffer intact');
@@ -200,6 +236,7 @@ export async function verifyGraphicsStyle({ evaluate, observe, waitFor, click, t
     await expectStyle('realistic', 'high');
     assert.equal(await evaluate(`${styleStatus}.textContent`), '', 'a successful retry clears the optional-style error');
     const high = await sampleFrame();
+    assert.equal(await savedStyle(), 'realistic', 'a successful retry must replace the corrupt preference');
     assert.equal(high.outdoor.vehicle.style, 'ev6');
     assert.equal(high.outdoor.vehicle.mode, 'cockpit');
     // Reallocate the live mirrors and re-upload the instrument texture before yielding the context.
@@ -359,7 +396,7 @@ export async function verifyGraphicsStyle({ evaluate, observe, waitFor, click, t
     assert.deepEqual(await controls(), citySettings);
     await screenshot('graphics-style-phone-settings.png');
     await closeSettings(touchTap);
-    return { styleDelta, polygonalRestoredExactly: true, pausedTick: paused.tick, engine, phone,
+    return { styleDelta, reloads, polygonalRestoredExactly: true, pausedTick: paused.tick, engine, phone,
       city: { ready: cityStart.outdoor, moving: cityMotion.outdoor }, seattleGps, atlas: hasTrack('flight:atlas') };
   } finally { await setPhone(false); }
 }

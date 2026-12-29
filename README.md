@@ -82,7 +82,9 @@ preserves the session's recorded best/ghost where supported. **H / Controls**
 also lets you switch modes directly.
 
 In **Controls & Settings (? / H) → Visual Style**, choose **Polygonal** (the
-default) or **Realistic** without restarting. Realistic uses the shared
+default) or **Realistic** without restarting. If local storage is available,
+this browser remembers your last successfully applied style across visits.
+Realistic uses the shared
 [game-engine](https://github.com/long2know/game-engine) Outdoor renderer in
 all driving and flight modes. Racer still controls the actors, collisions and
 camera. If preparation fails, Polygonal stays playable and you can retry.

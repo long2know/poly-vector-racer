@@ -65,6 +65,7 @@ class Cdp {
   on(method, listener) {
     if (!this.listeners.has(method)) this.listeners.set(method, []);
     this.listeners.get(method).push(listener);
+    return () => this.listeners.set(method, this.listeners.get(method).filter(entry => entry !== listener));
   }
 }
 
@@ -83,6 +84,21 @@ async function waitFor(expression, timeout = 30000) {
     await sleep(80);
   }
   throw new Error(`Timed out waiting for ${expression}`);
+}
+async function waitForGame() {
+  await waitFor('Boolean(globalThis.stuntRacer?.diagnostics().ready || document.querySelector("#error-panel:not([hidden])"))', 120000);
+  const errorMessage = await evaluate('document.querySelector("#error-panel").hidden ? "" : document.querySelector("#error-message").textContent');
+  assert.equal(errorMessage, '', errorMessage);
+}
+async function reload() {
+  const previous = await evaluate('performance.timeOrigin');
+  const loaded = new Promise(resolve => {
+    const unsubscribe = cdp.on('Page.loadEventFired', () => { unsubscribe(); resolve(); });
+  });
+  await cdp.call('Page.reload');
+  await Promise.race([loaded, sleep(30000, undefined, { ref: false }).then(() => assert.fail('No load event after reload'))]);
+  assert.notEqual(await evaluate('performance.timeOrigin'), previous, 'reload must replace the document before checking readiness');
+  await waitForGame();
 }
 async function click(id) {
   const rect = await evaluate(`(() => {const e=document.getElementById(${JSON.stringify(id)});e.scrollIntoView({block:"center",inline:"nearest"});const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
@@ -1363,9 +1379,7 @@ try {
     });
   }
   await cdp.call('Page.navigate', { url: base.href });
-  await waitFor('Boolean(globalThis.stuntRacer?.diagnostics().ready || document.querySelector("#error-panel:not([hidden])"))', 120000);
-  const errorMessage = await evaluate('document.querySelector("#error-panel").hidden ? "" : document.querySelector("#error-message").textContent');
-  assert.equal(errorMessage, '', errorMessage);
+  await waitForGame();
   evidence.initial = await evaluate('stuntRacer.diagnostics()');
   assert.equal(evidence.initial.selectedTrack, 'included:foundry');
   assert.equal(evidence.initial.trackChoices.filter(track => track.group === 'Included circuits').length, 3);
@@ -1375,7 +1389,7 @@ try {
   assert.equal(evidence.initial.vehicleStyle, 'ev6');
   assert.ok(evidence.initial.completedFrames > 0);
   if (graphicsStyleFocus) evidence.graphicsStyle = await verifyGraphicsStyle({
-    evaluate, observe, waitFor, click, touchTap, select, tap, key, driveUntil, setPhone: setFlightPhone, screenshot,
+    evaluate, observe, waitFor, reload, click, touchTap, select, tap, key, driveUntil, setPhone: setFlightPhone, screenshot,
   });
   if (focus === 'driving-camera') evidence.drivingCamera = await verifyDrivingCamera();
   if (!presentationFocus && !seattleFocus && !geographicSpeedFocus && !arcadeFocus && !stuntCoursesFocus && !flightTurnsFocus && !atlasPilotFocus && !['flight', 'original-flight', 'experiences', 'stunts', 'hard-driving', 'world-tour', 'geographic-flight',
