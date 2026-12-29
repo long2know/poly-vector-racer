@@ -59,7 +59,7 @@ export async function verifySeattleDrive({
       await waitFor(`${captured} && ${orbiting}`, 3000);
       if (touch) await touchEvent('touchMove', [{ ...end, id: 41 }]);
       else await mouse('mouseMoved', end, 'none', 1);
-      // CDP mouseMoved clears pending DOM capture without lostpointercapture; touch retains it through the move.
+      // Chromium versions differ on whether a held mouse move momentarily drops capture. Touch must retain it.
       orbited = await look(`${orbiting} && ${touch ? `${captured} && ` : ''}view.camera.clear &&
         Math.cos(view.requested - ${Math.PI - dx * .007}) > .999 &&
         Math.cos(view.boom - ${before.boom}) < .96`);

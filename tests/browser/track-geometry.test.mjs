@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DEFAULT_VEHICLE_STYLE, RaceScene, makeVehicleGeometry, vehicleStyles } from '../../src/StuntRacer.Browser/wwwroot/scene.js';
-import { cross, dot, lookAt, sub } from '../../src/StuntRacer.Browser/wwwroot/engine/math.js';
+import { cross, dot, lookAt, normalize, pose, sub, transform } from '../../src/StuntRacer.Browser/wwwroot/engine/math.js';
 
 const rows = geometry => Array.from({ length: geometry.vertices.length / 10 },
   (_, i) => geometry.vertices.slice(i * 10, i * 10 + 10));
@@ -82,6 +82,95 @@ test('the Outdoor adapter receives the exact active vehicle draws, never ghost o
   }
 });
 
+test('driving views follow the moving car and centering returns to the uninterrupted chase or cockpit', () => {
+  const graphics = { mesh: mesh => mesh, canvas: { width: 1440, height: 857 } };
+  const scene = new RaceScene(graphics, fixture()), centered = new RaceScene(graphics, fixture());
+  const state = { phase: 'racing', impact: 0, tick: 240, recoveries: 0,
+    player: { x: 1, y: 13, z: 5, yaw: .8, pitch: .12, roll: -.1, speed: 24, steer: .6 } };
+  const update = (mode = 'chase') => {
+    const reference = centered.update(state, 1 / 60, mode).camera;
+    const { camera, draws, outdoor } = scene.update(state, 1 / 60, mode);
+    assert.equal(camera.eye, outdoor.eye);
+    assert.equal(outdoor.vehicle.mode, mode);
+    for (const draw of [outdoor.vehicle.body, outdoor.vehicle.steering, ...outdoor.vehicle.wheels])
+      assert.ok(draws.includes(draw), 'both renderers need the same vehicle poses');
+    return { camera, reference };
+  };
+  const car = state.player, control = scene.cameraControls;
+  update();
+  for (const [view, expected] of [['left', [-1, 0, 0]], ['right', [1, 0, 0]], ['rear', [0, 0, 1]],
+    ['forward-right', [1, 0, -1]], ['rear-left', [-1, 0, 1]]]) {
+    control.setView(view);
+    car.x += .24;
+    car.yaw += .08;
+    const { camera } = update();
+    const dx = camera.eye[0] - car.x, dz = camera.eye[2] - car.z;
+    assert.ok(Math.hypot(dx, camera.eye[1] - car.y, dz) > 5);
+    assert.ok(dot(normalize([dx, 0, dz]), transform(pose([0, 0, 0], car.yaw), normalize(expected))) > .99999, view);
+    assert.ok(Math.hypot(camera.target[0] - car.x, camera.target[2] - car.z) < .001, 'target must stay on the car');
+  }
+  const side = update().camera;
+  control.orbitView(148, -96);
+  const rotated = update().camera;
+  assert.ok(rotated.eye[1] > side.eye[1] + 2 && Math.abs(rotated.eye[0] - side.eye[0]) > 1);
+  control.setView('forward');
+  const chase = update();
+  assert.deepEqual(chase.camera, chase.reference, 'the orbit never overwrites the chase smoothing history');
+  control.setView('rear');
+  const glance = update('cockpit');
+  assert.deepEqual(glance.camera.eye, glance.reference.eye);
+  const aft = transform(pose([0, 0, 0], car.yaw, car.pitch, car.roll), [0, 0, -1]);
+  assert.ok(dot(normalize(sub(glance.camera.target, glance.camera.eye)), aft) > .99999);
+  control.setView('forward');
+  const cockpit = update('cockpit');
+  assert.deepEqual(cockpit.camera, cockpit.reference);
+});
+
+test('side snaps and shallow orbits stay inside the Foundry floodlights and frame the whole car', () => {
+  const points = [-125, -85, -65].map((z, i) => ({ s: i * 40, x: -60, y: 22, z,
+    heading: 0, bank: 0, width: 12, road: i !== 2 }));
+  const track = { name: 'Foundry start straight', length: 120, width: 12, points };
+  const player = { x: -60, y: 23, z: -104.88, speed: 19.2, yaw: 0, pitch: 0, roll: 0, steer: 0 };
+  for (const canvas of [{ width: 1280, height: 720 }, { width: 360, height: 800 }]) {
+    const scene = new RaceScene({ canvas, mesh: mesh => mesh }, track);
+    for (const view of ['left', 'right', 'forward']) {
+      scene.cameraControls.setView(view);
+      if (view === 'forward') scene.cameraControls.orbitView(158, 45);
+      const { camera, outdoor } = scene.update({ player, phase: 'racing', impact: 0, tick: 600 }, 1 / 60);
+      const lateral = Math.abs(camera.eye[0] - player.x);
+      assert.ok(lateral > 5 && lateral < 6, 'the lens stays on the track side of the roadside posts');
+      if (view === 'forward') assert.ok(camera.eye[1] < player.y + 1, 'keep the requested low elevation');
+      const matrix = lookAt(camera.eye, camera.target, camera.up);
+      const span = Math.tan(camera.fov / 2);
+      for (const side of [-1.34, 1.34]) for (const height of [-1, 1.6]) for (const end of [-2.14, 2.14]) {
+        const corner = transform(outdoor.vehicle.body.model, [side, height, end]);
+        const [x, y, depth] = transform(matrix, corner);
+        assert.ok(depth > .12 && Math.abs(x) < depth * span * canvas.width / canvas.height && Math.abs(y) < depth * span,
+          `clipped vehicle corner on ${canvas.width}px ${view}`);
+      }
+    }
+  }
+});
+
+test('low orbits clear an elevated ramp in both directions without jumping to the crossing above it', () => {
+  const points = [[0, 10, true], [20, 18, true], [40, 18, false], [-2, 19, true], [18, 19, true], [32, 19, false]]
+    .map(([z, y, road], i) => ({ s: i * 20, x: 0, y, z, heading: 0, bank: 0, width: 14, road }));
+  const edges = points.map(({ y, z }) => ({ left: { x: -7, y, z }, right: { x: 7, y, z } }));
+  const scene = new RaceScene({ mesh: mesh => mesh }, { name: 'Stacked ramp', width: 14, points, edges, length: 120 });
+  for (const yaw of [0, Math.PI]) {
+    const player = { x: 0, y: 13, z: 5, yaw, pitch: Math.cos(yaw) * Math.atan(.4), roll: 0, speed: 15, steer: 0 };
+    scene.cameraControls.setView(yaw === 0 ? 'rear' : 'forward');
+    for (const dy of [1000, -1000]) {
+      scene.cameraControls.orbitView(0, dy);
+      const { camera } = scene.update({ player, phase: 'racing', impact: 0 }, 1 / 60);
+      const [, y, z] = camera.eye;
+      assert.ok(z > player.z + 4, 'the camera must stay on the chosen uphill side');
+      assert.ok(y > 10 + z * .4 + .8, 'the eye must clear the sloping deck, not just the ground plane');
+      assert.ok(y < 19 - .8, 'the higher span is a ceiling, not a new road under the car');
+    }
+  }
+});
+
 test('only an actual enabled recorded ghost adds translucent non-shadowing car draws', () => {
   const scene = new RaceScene({ mesh: geometry => geometry }, fixture());
   const car = { x: 0, y: 12, z: 5, yaw: 0, pitch: 0, roll: 0, speed: 10, steer: 0, suspension: [0.5, 0.5, 0.5, 0.5] };
@@ -122,6 +211,15 @@ test('a spatial stunt loop retains its crown and both cameras follow the inverte
     assert.ok([...lookAt(camera.eye, camera.target, camera.up)].every(Number.isFinite));
     assert.equal(camera.logarithmicDepth, true);
   }
+  scene.cameraControls.setView('rear');
+  const front = scene.update(state, 1 / 60).camera;
+  assert.ok(front.eye[2] < -6 && front.eye[1] < car.y && front.up[1] < -.99,
+    'the front view belongs ahead of the inverted nose, inside the loop');
+  scene.cameraControls.orbitView(-105, -40);
+  const orbit = scene.update(state, 1 / 60).camera;
+  assert.ok(orbit.eye[0] > 3 && orbit.eye[1] < front.eye[1] && orbit.up[1] < -.99);
+  scene.cameraControls.setView('forward');
+  assert.ok(scene.update(state, 1 / 60).camera.eye[2] > 6);
 });
 
 test('vehicle families have different silhouettes, and enclosed cockpit mode does not draw an opaque exterior shell', () => {

@@ -18,7 +18,10 @@ internal static class Program
             ("ready/countdown/pause freeze all physical and walking actors", ActorLifecycle),
             ("real building and equal-response traffic impacts", Collisions),
             ("city Modern throttle / brake / reverse / boost resources", DriveControls),
+            ("hard-turn drift / brake tap / countersteer and grip recovery", Drift),
+            ("centering, reversing steer or losing contact cancels the brake tap", CancelBrakeSlide),
             ("actual bridge ramp / off-guide ground / river recovery", SurfacesAndRecovery),
+            ("boosted bridge clearance / hard landing / dry ground under bridge", GroundContact),
             ("finite inputs / bounded stalls / command validation", InputsAndBudget),
             ("60/120/144 display schedules preserve all city state", Schedules),
             ("ordered directional street gates / blitz win / timeout", BlitzGates),
@@ -187,6 +190,120 @@ internal static class Program
             "released city boost did not regenerate");
     }
 
+    private static void Drift()
+    {
+        var ordinary = Slide(1.5, false, false);
+        var early = Slide(1.5, false, true);
+        var fast = Slide(2, true, false);
+        var assisted = Slide(2, true, true);
+        var counter = Slide(2, true, false);
+        Require(ordinary.Snapshot.Player.Speed < 18 && Math.Abs(ordinary.Snapshot.Player.LateralSlip) < 2 &&
+            early.Snapshot.Player.LateralSlip < -4, "A brief throttle + brake overlap did not break grip below normal drift speed.");
+        var car = fast.Snapshot.Player;
+        Require(car is { Grounded: true, Speed: > 28, LateralSlip: < -5 } &&
+            assisted.Snapshot.Player is { Speed: > 25 } deeper && deeper.LateralSlip < car.LateralSlip - 3 &&
+            Math.Abs(Math.Atan2(deeper.LateralSlip, deeper.Speed)) < .65 && deeper.Yaw > car.Yaw && deeper.X < car.X - .25,
+            "A brake tap should increase outward slip: more yaw but a wider actual path.");
+        Run(fast, .25, Idle);
+        Run(counter, .25, new(-1, 0, 0, false));
+        Console.WriteLine($"  release/counter after .25s: {fast.Snapshot.Player.LateralSlip:F2}/{counter.Snapshot.Player.LateralSlip:F2} m/s");
+        Require(Math.Abs(counter.Snapshot.Player.LateralSlip) < Math.Abs(fast.Snapshot.Player.LateralSlip) - 1,
+            "Countersteering did not catch the slide more quickly than releasing the wheel.");
+        foreach (var game in new[] { fast, counter, early, assisted })
+        {
+            Run(game, 1.5, Idle);
+            Require(game.Snapshot.Player is { Grounded: true, Speed: > 8 } caught && Math.Abs(caught.LateralSlip) < .3 &&
+                Math.Abs(caught.Yaw) < 1.2 && game.Snapshot.Recoveries == 0, "Tires failed to hook up without a spin or stop.");
+        }
+
+        static CityDrivingSession Slide(double seconds, bool boost, bool tapBrake)
+        {
+            var game = Racing();
+            Run(game, seconds, new(0, 1, 0, boost));
+            var entry = game.Snapshot.Player;
+            game.Advance(Step, new(1, 1, tapBrake ? 1 : 0, false));
+            Run(game, .75, new(1, 1, 0, false));
+            var before = game.Snapshot.Player;
+            game.Advance(Step, new(1, 1, 0, false));
+            var car = game.Snapshot.Player;
+            var dx = car.X - before.X;
+            var dz = car.Z - before.Z;
+            var heading = Math.Atan2(dx, dz);
+            Near(car.LateralSlip, (dx * Math.Cos(car.Yaw) - dz * Math.Sin(car.Yaw)) / Step, 1e-8,
+                "Signed slip disagrees with rightward displacement of the chassis");
+            Console.WriteLine($"  {entry.Speed:F1}m/s, brake tap={tapBrake}: yaw/path={car.Yaw:F3}/{heading:F3}, slip={car.LateralSlip:F2}m/s");
+            return game;
+        }
+    }
+
+    private static void CancelBrakeSlide()
+    {
+        foreach (var action in new[] { "center", "counter", "airborne" })
+        {
+            var game = Racing();
+            PlacePlayer(game, -640, -705, 0, 12, action == "airborne" ? 1.4 : 1.04);
+            game.Advance(Step, new(1, 1, 1, false));
+            if (action == "airborne")
+                Require(!game.Snapshot.Player.Grounded, "The tap must coincide with loss of contact.");
+            else
+                game.Advance(Step, new(action == "center" ? 0 : -1, 0, 0, false));
+            Run(game, .65, new(1, 0, 0, false));
+            var car = game.Snapshot.Player;
+            Require(car.Grounded && car.Speed > 9 && Math.Abs(car.LateralSlip) < 1.5 && Math.Abs(car.Yaw) < .45,
+                $"{action} left a pending slide: yaw={car.Yaw:F3}, slip={car.LateralSlip:F2}m/s");
+        }
+    }
+
+    private static void GroundContact()
+    {
+        var game = Racing();
+        var deck = game.World.Roads.Single(road => road.Bridge);
+        PlacePlayer(game, 250, 88, Math.PI / 2, 0);
+        double clearance = double.MaxValue, wheel = double.MaxValue, speed = 0;
+        for (var i = 0; i < 18 * 120 && game.Snapshot.Player.X < 745; i++)
+        {
+            game.Advance(Step, new(0, 1, 0, true));
+            var car = game.Snapshot.Player;
+            if (car.X < 405 || car.X > 750) continue;
+            speed = Math.Max(speed, car.Speed);
+            clearance = Math.Min(clearance, car.Y - RoadHeight(car.X));
+            foreach (var offset in new[] { -1.3, 1.3 })
+                wheel = Math.Min(wheel, car.Y + offset * Math.Sin(car.Pitch) - RoadHeight(car.X + offset));
+        }
+        Console.WriteLine($"  {speed:F2}m/s bridge min center/wheel clearance={clearance:F3}/{wheel:F3}m, x={game.Snapshot.Player.X:F2}m, recoveries={game.Snapshot.Recoveries}");
+        var landing = Racing();
+        PlacePlayer(landing, 670, 35, 0, 0, 21);
+        var minimumY = double.MaxValue;
+        for (var i = 0; i < 4 * 120; i++)
+        {
+            landing.Advance(Step, Idle);
+            minimumY = Math.Min(minimumY, landing.Snapshot.Player.Y);
+        }
+        Console.WriteLine($"  dry shore hard landing min={minimumY:F3}m damage={landing.Snapshot.Player.Damage:F2} recoveries={landing.Snapshot.Recoveries}");
+        Require(speed > 45 && game.Snapshot.Player.X > 740 && clearance >= .65 && wheel >= .6 &&
+            game.Snapshot.Recoveries == 0, "Boosted car penetrated the bridge ramp or failed to cross it.");
+        Require(minimumY >= .65 && landing.Snapshot is { Recoveries: 0, Player: { Grounded: true, Damage: > .1 } },
+            "A hard landing went through solid ground, lost its impact or forced a rescue.");
+        PlacePlayer(landing, 670, 45, 0, 22, 1);
+        Run(landing, 1.75, Idle);
+        Require(landing.Snapshot.Player is { Grounded: true, Z: > 70 and < 90, Y: > .9 and < 1.1 },
+            "Dry ground under the bridge was replaced by the overhead deck.");
+        landing.Command("recover");
+        Require(landing.Snapshot.Player.Y < 2, "Traversing dry ground underneath saved the overhead deck as a recovery point.");
+        PlacePlayer(landing, 560, 80, 0, 0, 1);
+        Run(landing, .5, Idle);
+        Require(landing.Snapshot.Player is { Grounded: false, Y: < 0 },
+            "The river under the high deck supplied invisible ground or snapped the car onto the bridge.");
+
+        double RoadHeight(double x)
+        {
+            var i = Array.FindIndex(deck.Points, point => point.X >= x);
+            var a = deck.Points[i - 1];
+            var b = deck.Points[i];
+            return a.Y + (b.Y - a.Y) * ((x - a.X) / (b.X - a.X));
+        }
+    }
+
     private static void SurfacesAndRecovery()
     {
         var game = Racing();
@@ -255,17 +372,24 @@ internal static class Program
         foreach (var hz in new[] { 60, 144 })
             Require(Trace(hz) == reference, $"{hz}Hz changed authoritative player/traffic/walker/race state");
 
-        static string Trace(int hz)
+        static (string Sliding, string Finished) Trace(int hz)
         {
             var game = new CityDrivingSession("city-circuit");
             game.Command("start");
+            Run(game, 3, Idle, 1.0 / hz);
+            Run(game, 2, new(0, 1, 0, true), 1.0 / hz);
+            Run(game, .25, new(1, 1, 1, false), 1.0 / hz);
+            Run(game, .5, new(1, 1, 0, false), 1.0 / hz);
+            Require(game.Snapshot.Player.LateralSlip < -8, "Schedule trace never entered a real assisted slide.");
+            var sliding = State(game);
+            game.Command("restart");
             foreach (var (seconds, input) in new[]
             {
                 (3.0, Idle), (4.0, new DriverInput(0, 0.9, 0, true)),
                 (2.0, new DriverInput(0.35, 0.5, 0, false)), (2.0, new DriverInput(-0.2, 0, 1, false))
             })
                 Run(game, seconds, input, 1.0 / hz);
-            return State(game);
+            return (sliding, State(game));
         }
     }
 

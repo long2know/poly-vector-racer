@@ -105,3 +105,11 @@ test('Foundry meadow roots meet terrain; range and quality thin shared stands wi
   detail.dispose();
   assert.deepEqual(released, [stands[0].geometry, stands[0].material.map]);
 });
+
+test('Foundry run-out shares the original ground datum all the way past the works, with relief beyond', staged, t => {
+  const { frame, terrain } = fixture(t);
+  const datum = frame.land.vertices[1];
+  for (const [x, z] of [[0, 0], [-80, 25], [134, -12], [7, -228], [15, -302], [208, 172]])
+    assert.ok(Math.abs(terrain(x, z) - datum) < .001, `terrain would bury the falling car at ${x},${z}`);
+  assert.ok(terrain(480, 20) > datum + 15, 'the skyline should still have hills');
+});

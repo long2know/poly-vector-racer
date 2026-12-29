@@ -73,17 +73,20 @@ internal static class ArcadeYardChecks
         {
             var game = Started();
             var prior = game.Snapshot.Player;
+            double slide = 0;
             for (var tick = 0; tick < 9 * 120 && game.Snapshot.Phase == "racing"; tick++)
             {
                 prior = game.Snapshot.Player;
                 game.Advance(Step, Forward with { Steer = game.Activity.Elapsed < 2.85 ? 0 : steer });
+                if (game.Activity.PropsHit <= 4)
+                    slide = Math.Max(slide, -steer * game.Snapshot.Player.LateralSlip);
             }
             var finish = game.Snapshot;
             var outcome = game.Activity;
-            Require(finish.Phase == "finished" && outcome.Success == true && outcome.Score == outcome.ScoreGoal &&
+            Require(slide > 5 && finish.Phase == "finished" && outcome.Success == true && outcome.Score == outcome.ScoreGoal &&
                 outcome.PropsHit == 7 && outcome.TimeRemaining > 20 && finish.Recoveries == 0 &&
                 outcome.Props.Count(p => p.Hit && p.Id.StartsWith(color + "-", StringComparison.Ordinal)) == 4,
-                $"the real {color} turn could not win: {outcome.Score} pts at {outcome.Elapsed:F2}s");
+                $"the real {color} turn could not slide and win: slip={slide:F2}, {outcome.Score} pts at {outcome.Elapsed:F2}s");
             Require(finish.Player.X * steer > 20 && Distance(finish.Player, prior) is > 0 and < 0.5 &&
                 outcome.Props.Where(p => p.Hit).Max(p => p.HitTick) == (long)Math.Round(finish.Time * 120),
                 $"the {color} finish did not follow the final contact tick's moving pose");

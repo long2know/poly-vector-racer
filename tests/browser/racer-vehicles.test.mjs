@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import test from 'node:test';
 import { RaceScene, vehicleStyles } from '../../src/StuntRacer.Browser/wwwroot/scene.js';
 import { createRacerVehicles } from '../../src/StuntRacer.Browser/wwwroot/engine/racer-vehicles.js';
+import { createDriveDetail } from '../../src/StuntRacer.Browser/wwwroot/engine/drive-detail.js';
 
 const release = new URL('../../src/StuntRacer.Browser/wwwroot/engine/game-engine/outdoor.js', import.meta.url);
 const GE = existsSync(release) ? await import(release) : null;
@@ -59,6 +60,66 @@ test('Outdoor replaces only the player draws and preserves the native articulate
   vehicles.update(null);
   assert.ok(draws.every(draw => !vehicles.replaces(draw)));
   assert.equal(vehicles.diagnostics().active, false);
+});
+
+test('a physical rival owns a cyan coupe and its five exact draws, never the player, ghost or their resources', staged, t => {
+  const points = [-50, 50, 80].map((z, i) => ({ x: 0, z, y: 12, s: z + 50, width: 14, heading: 0, bank: 0, road: i !== 2 }));
+  const edges = points.map(({ y, z }) => ({ left: { x: -7, y, z }, right: { x: 7, y, z } }));
+  const scene = new RaceScene({ mesh: g => g }, { name: 'Skyway Sprint', width: 14, length: 245, points, edges });
+  scene.setVehicleStyle('coupe');
+  const { studio } = GE.createStudio(true), root = studio.root, options = { studio, root, high: true };
+  const vehicles = createRacerVehicles(GE, options), detail = createDriveDetail(GE, options);
+  t.after(() => { vehicles.dispose(); detail.dispose(); });
+  const driver = { ...player, x: -3, y: 13, grounded: true, steer: .41 };
+  const rival = { ...driver, x: 3, z: 14, yaw: .16, steer: -.5, speed: 23, suspension: [.9, .43, .24, .6] };
+  function draw(paceCar, view) {
+    const frame = scene.update({ player: driver, phase: 'racing', impact: 0, lapTime: 2, paceCar,
+      ghost: { enabled: true, car: driver } }, 1 / 60, view);
+    vehicles.update(frame.outdoor);
+    detail.update(frame.outdoor);
+    root.updateMatrixWorld(true);
+    return frame;
+  }
+  const { outdoor, draws } = draw(rival, 'chase'), rig = outdoor.rival;
+  assert.equal(rig.car, rival);
+  assert.deepEqual(draws.filter(d => detail.replaces(d)), [rig.body, ...rig.wheels]);
+  assert.ok(rig.wheels.every(w => !detail.replaces({ ...w }) && !vehicles.replaces(w)));
+  const ghost = draws.filter(d => d.opacity === .4);
+  assert.equal(ghost.length, 5);
+  assert.ok(ghost.every(d => !vehicles.replaces(d) && !detail.replaces(d)));
+  assert.equal(vehicles.diagnostics().replacedDraws, 6);
+  assert.equal(detail.diagnostics().rival.replacedDraws, 5);
+  assert.equal(detail.diagnostics().rival.contacts, 4);
+  const other = root.getObjectByName('Racer / rival'), body = other.getObjectByName('Racer / rival body pose');
+  const paint = body.getObjectByName('Racer / coupe / paint');
+  const own = root.getObjectByName('Racer / player').getObjectByName('Racer / coupe / paint');
+  assert.notEqual(paint.material, own.material);
+  assert.ok(paint.material.color.b > paint.material.color.r && own.material.color.r > own.material.color.b);
+  const reflect = new GE.Matrix4().makeScale(1, 1, -1);
+  const model = d => new GE.Matrix4().fromArray(d.model).premultiply(reflect).multiply(reflect);
+  assert.deepEqual(body.matrixWorld, model(rig.body));
+  const wheel = i => other.getObjectByName(`Racer / rival wheel pose ${i}`);
+  for (const [i, d] of rig.wheels.entries()) {
+    assert.deepEqual(wheel(i).matrixWorld.elements.slice(0, 12), model(d).elements.slice(0, 12));
+    assert.notDeepEqual(d.model.slice(0, 12), outdoor.vehicle.wheels[i].model.slice(0, 12));
+    assert.ok(Math.abs(wheel(i).matrixWorld.elements[13] - 12.378) < .002);
+  }
+  const released = [];
+  for (const item of [paint.material, paint.geometry, wheel(0).getObjectByName('Racer / wheel / trim').geometry, own.material])
+    item.addEventListener('dispose', () => released.push(item));
+  const next = draw({ ...rival, z: 17 }, 'cockpit');
+  assert.equal(body.matrixWorld.elements[14], -17);
+  assert.ok(!detail.replaces(rig.body) && detail.replaces(next.outdoor.rival.body));
+  assert.equal(root.getObjectByName('Racer / rival'), other);
+  draw(null, 'chase');
+  assert.equal(other.visible, false);
+  assert.equal(detail.replaces(next.outdoor.rival.body), false);
+  assert.equal(detail.diagnostics().rival, null);
+  detail.dispose();
+  detail.dispose();
+  assert.equal(new Set(released).size, 3);
+  assert.ok(released.length === 3 && !released.includes(own.material));
+  assert.equal(root.getObjectByName('Racer / rival'), undefined);
 });
 
 test('actual driver eye sees both entire dials and status rows through the wheel, with a clear windshield', staged, t => {

@@ -7,6 +7,7 @@ import { resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import test from 'node:test';
 import { Graphics } from '../../src/StuntRacer.Browser/wwwroot/engine/graphics.js';
+import { RacerOutdoorRenderer } from '../../src/StuntRacer.Browser/wwwroot/engine/racer-outdoor.js';
 
 // Exercise receipt policy without simulating shader compilation or the constructor.
 function policy(fences = []) {
@@ -238,7 +239,7 @@ function styleFixture(Renderer = Graphics) {
   };
 }
 
-test('Realistic programs are lazy and released on switch or teardown without replacing shared passes', () => {
+test('Realistic never compiles a private fallback or advertises a pending Outdoor load', async () => {
   const fixture = styleFixture(), { gl, shaders, programs, arrays, graphics } = fixture;
   const baseline = [...programs], sky = graphics.sky, shadowPass = graphics.depth;
   assert.equal(graphics.style, 'polygonal');
@@ -251,23 +252,24 @@ test('Realistic programs are lazy and released on switch or teardown without rep
   assert.equal(fixture.programCount, baseline.length);
   assert.equal(shaders.size, 0);
   graphics.setQuality = () => assert.fail('Style must not recreate shadows or set quality');
-  graphics.setStyle('realistic');
-  const enhanced = [...programs].filter(handle => !baseline.includes(handle));
-  assert.equal(enhanced.length, 3);
-  assert.equal(graphics.style, 'realistic');
+  const pending = graphics.setStyle('realistic');
+  assert.equal(graphics.setStyle('realistic'), pending);
+  assert.equal(graphics.requestedStyle, 'realistic', 'a course change must carry pending intent');
+  assert.equal(graphics.style, 'polygonal');
+  assert.equal(graphics.renderBackend, 'polygonal');
   assert.equal(graphics.quality, 'high');
-  assert.ok(enhanced.every(handle => handle.attached.size === 0), 'Linked programs should not retain shader objects');
-  graphics.setStyle('realistic');
-  assert.equal(fixture.programCount, baseline.length + enhanced.length);
-  gl.useProgram(enhanced[0]);
+  assert.equal(fixture.programCount, baseline.length);
+  assert.equal(graphics.diagnostics().engineRenderCalls, 0);
   graphics.setStyle('polygonal');
-  assert.equal(gl.getParameter(gl.CURRENT_PROGRAM), null, 'A retired bound program must be released');
+  assert.equal(await pending, false);
+  assert.equal(graphics.requestedStyle, 'polygonal');
   assert.deepEqual([...programs], baseline);
   assert.equal(graphics.sky, sky);
   assert.equal(graphics.depth, shadowPass);
-  graphics.setStyle('realistic');
+  gl.useProgram(sky.handle);
   graphics.dispose();
   graphics.dispose();
+  assert.equal(gl.getParameter(gl.CURRENT_PROGRAM), null, 'A retired bound program must be released');
   assert.equal(programs.size, 0);
   assert.equal(shaders.size, 0);
   assert.equal(arrays.size, 0);
@@ -275,22 +277,20 @@ test('Realistic programs are lazy and released on switch or teardown without rep
   assert.throws(() => graphics.mesh({ vertices: [] }), /disposed/);
 });
 
-test('failed Realistic allocation, compilation, or linking leaves Polygonal intact and can be retried', () => {
+test('Polygonal initialization releases partial programs on allocation, compilation, or linking failure', () => {
   for (const [fail, call, message] of [
-    ['allocation', 6, /sky.*allocate a fragment shader/],
-    ['compile', 4, /logarithmic depth.*injected compile error/],
-    ['link', 3, /sky.*injected link error/],
+    ['allocation', 6, /allocate a fragment shader/],
+    ['compile', 4, /injected compile error/],
+    ['link', 3, /injected link error/],
   ]) {
     const { shaders, programs, arrays, fault, graphics } = styleFixture();
     const baseline = [...programs];
     fault[fail] = call;
-    assert.throws(() => graphics.setStyle('realistic'), message);
+    assert.throws(() => new Graphics(graphics.canvas), message);
     assert.equal(graphics.style, 'polygonal');
     assert.deepEqual([...programs], baseline);
     assert.equal(shaders.size, 0);
     assert.equal(arrays.size, 1);
-    graphics.setStyle('realistic');
-    assert.equal(graphics.style, 'realistic');
     graphics.dispose();
   }
 });
@@ -359,15 +359,109 @@ test('cancelling Outdoor releases late and ready-to-warm art without taking over
   assert.equal(engine.releases, 2, 'teardown owns assets queued before the first warm frame');
 });
 
-test('context loss invalidates the Realistic resources and releases JavaScript mesh and receipt references', () => {
+test('same-kind course changes reject stale warmups; only the current session may activate Outdoor', async t => {
+  const module = `data:text/javascript,${encodeURIComponent(`
+    export let decoded = Promise.withResolvers(), releases = 0;
+    export function loadOutdoorAssets() {
+      decoded.resolve();
+      decoded = Promise.withResolvers();
+      return { dispose() { releases++; } };
+    }
+  `)}`;
+  const hook = registerHooks({
+    resolve(specifier, context, next) {
+      return specifier === './game-engine/outdoor.js' ? { url: module, shortCircuit: true } : next(specifier, context);
+    },
+  });
+  t.after(() => hook.deregister());
+  const engine = await import(module);
+  const { Graphics: Fresh } = await import('../../src/StuntRacer.Browser/wwwroot/engine/graphics.js?course-test');
+  const { graphics } = styleFixture(Fresh);
+  t.after(() => graphics.dispose());
+  const gate = Promise.withResolvers();
+  t.mock.method(RacerOutdoorRenderer.prototype, 'initialize', function() {
+    this.meshes = { prune() {}, dispose() {} };
+  });
+  t.mock.method(RacerOutdoorRenderer.prototype, 'yieldToNative', () => {});
+  t.mock.method(RacerOutdoorRenderer.prototype, 'setQuality', () => {});
+  t.mock.method(RacerOutdoorRenderer.prototype, 'warm', () => gate.promise);
+
+  async function request(kind, factory, intent = 'realistic') {
+    graphics.setOutdoorScene(kind);
+    const decoded = engine.decoded.promise;
+    const pending = graphics.setStyle(intent);
+    await Promise.race([decoded, pending]);
+    const { createDetail, createVehicles, createCityOutdoor } = graphics.outdoorRequest.modules;
+    assert.equal(createDetail.name, factory);
+    assert.equal(!!createVehicles, kind !== 'flight');
+    assert.equal(!!createCityOutdoor, kind === 'meridian');
+    return { pending, warm: () => graphics.warmOutdoor(graphics.outdoorRequest, [], {}, 0, {}, 320, 180) };
+  }
+
+  const first = await request('drive', 'createDriveDetail');
+  const warming = first.warm();
+  const next = await request('drive', 'createDriveDetail', graphics.requestedStyle);
+  assert.equal(await first.pending, false);
+  gate.resolve();
+  await warming;
+  assert.equal(engine.releases, 1);
+  assert.equal(graphics.renderBackend, 'polygonal');
+  assert.equal(graphics.requestedStyle, 'realistic');
+  await next.warm();
+  assert.equal(await next.pending, true);
+  assert.equal(graphics.renderBackend, 'game-engine');
+  assert.equal(graphics.engineRenderCalls, 0, 'offscreen preparation cannot count as a presented frame');
+  const city = await request('meridian', 'createMeridianDetail');
+  assert.equal(engine.releases, 2, 'the previous scene must retire even on the same canvas');
+  const flight = await request('flight', 'createRacerFlight');
+  assert.equal(await city.pending, false);
+  await flight.warm();
+  assert.equal(await flight.pending, true);
+  const course = await request('foundry', 'createFoundryDetail');
+  const rejection = assert.rejects(course.pending, /shader rejected/);
+  t.mock.method(RacerOutdoorRenderer.prototype, 'warm', () => { throw new Error('shader rejected'); });
+  await course.warm();
+  await rejection;
+  assert.equal(graphics.renderBackend, 'polygonal');
+  assert.equal(graphics.requestedStyle, 'polygonal', 'a failed request is not sticky');
+  assert.equal(engine.releases, 5, 'each prepared, cancelled or failed adapter releases its assets once');
+});
+
+test('a failed shared draw falls back without reporting a submitted or completed engine frame', () => {
+  const { graphics, gl } = styleFixture();
+  graphics.canvas.getBoundingClientRect = () => ({ width: 320, height: 180 });
+  Object.assign(gl, { ALREADY_SIGNALED: 1, clientWaitSync: () => 1, fenceSync: () => ({}),
+    deleteSync() {}, flush() {} });
+  let disposed = 0;
+  graphics.outdoor = {
+    resetState() {},
+    render(draws, camera, seconds) { if (seconds > 1) throw new Error('shared draw failed'); },
+    dispose() { disposed++; },
+  };
+  assert.equal(graphics.render([], {}, 12345, {}, 1), true);
+  assert.equal(graphics.render([], {}, 12346, {}, 2), false);
+  assert.equal(graphics.receipt(), true);
+  assert.equal(graphics.renderBackend, 'polygonal');
+  assert.match(graphics.outdoorError.message, /shared draw failed/);
+  assert.equal(graphics.submittedFrames, 1);
+  assert.equal(graphics.completedFrames, 1);
+  assert.equal(graphics.engineRenderCalls, 1);
+  assert.equal(graphics.skippedFrames, 1);
+  graphics.dispose();
+  assert.equal(disposed, 1);
+});
+
+test('context loss invalidates Outdoor and releases JavaScript mesh and receipt references', async () => {
   const { graphics, loseContext } = styleFixture();
-  graphics.setStyle('realistic');
+  const pending = graphics.setStyle('realistic');
   graphics.pending.push('lost fence');
   graphics.query = 'lost query';
-  graphics.meshes.add({ bytes: 24 });
-  graphics.meshBytes = 24;
+  graphics.mesh({ vertices: new Float32Array(30) }, true);
+  assert.equal(graphics.meshSources.size, 1);
   loseContext();
-  assert.equal(graphics.realistic, null);
+  assert.equal(await pending, false);
+  assert.equal(graphics.renderBackend, null);
+  assert.equal(graphics.meshSources.size, 0);
   assert.equal(graphics.meshes.size, 0);
   assert.equal(graphics.meshBytes, 0);
   assert.equal(graphics.pendingFrames, 0);
@@ -533,7 +627,7 @@ async function browserFixture(moduleUrl) {
       const background = { ...foreground, model: farther };
       // This later translucent quad is CW from outside, and would be lost to leaked culling or deck depth writes.
       const later = { ...foreground, model: mirrored, opacity: .4 };
-      return {
+      const sample = {
         style: graphics.style, logarithmicDepth,
         background: await read([background], outside),
         outsideSolid: await read([opaque], outside),
@@ -544,6 +638,10 @@ async function browserFixture(moduleUrl) {
         withLater: await read([...faces, background, later], outside),
         insideSolid: await read([opaque], inside),
         inside: await read([...faces, { ...foreground, opacity: .4 }], inside),
+      };
+      graphics.makeNativeCurrent();
+      return {
+        ...sample,
         restored: !gl.isEnabled(gl.CULL_FACE) && gl.getParameter(gl.FRONT_FACE) === gl.CCW
           && gl.getParameter(gl.CULL_FACE_MODE) === gl.BACK && gl.getParameter(gl.DEPTH_WRITEMASK) && !gl.isEnabled(gl.BLEND),
         error: gl.getError(),
@@ -598,7 +696,7 @@ async function browserFixture(moduleUrl) {
     }
     const taggedBoard = board(true), legacyBoard = board(false);
     const capture = async (draws, view, time = 3) => {
-      if (!graphics.render(draws, view, time)) throw new Error('The drained GPU queue rejected a material frame');
+      if (!graphics.render(draws, view, time, null, time)) throw new Error('The drained GPU queue rejected a material frame');
       const image = new Uint8Array(canvas.width * canvas.height * 4);
       gl.readPixels(0, 0, canvas.width, canvas.height, gl.RGBA, gl.UNSIGNED_BYTE, image);
       await drain();
@@ -618,35 +716,84 @@ async function browserFixture(moduleUrl) {
       const frame = await capture(taggedBoard, view), withoutTags = await capture(legacyBoard, view);
       baselines.push({ frame, legacyExact: equals(frame, withoutTags) });
     }
-    graphics.setStyle('realistic');
+    // CDP rejects the first actual import. Retrying a decode failure must also
+    // leave both the selected renderer and the Polygonal pixels intact.
+    graphics.setOutdoorScene('drive');
+    const sharedMesh = graphics.mesh(geometry), sharedActor = graphics.mesh(ghostGeometry);
+    const fixtureDraws = [{ mesh: sharedMesh, shadow: false }];
+    const fixtureActor = { mesh: sharedActor, shadow: false };
+    const polygonalBefore = await read(fixtureDraws);
+    async function selectEngine() {
+      let settled = false, error = null;
+      const requested = Promise.resolve().then(() => graphics.setStyle('realistic'))
+        .catch(reason => { error = String(reason); }).finally(() => { settled = true; });
+      const deadline = performance.now() + 10000;
+      while (!settled && performance.now() < deadline) {
+        graphics.render(fixtureDraws, camera, 0);
+        await new Promise(requestAnimationFrame);
+      }
+      if (!settled) throw new Error('The shared style request never settled');
+      await requested;
+      await drain();
+      return { style: graphics.style, ...graphics.diagnostics(), error };
+    }
+    const failedEngine = await selectEngine();
+    const polygonalFallback = await read(fixtureDraws);
+    const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
+    let failedDecode, corrupt = true;
+    try {
+      Object.defineProperty(HTMLImageElement.prototype, 'src', { ...src, set(url) {
+        if (corrupt && url.startsWith('data:image/webp;')) {
+          corrupt = false;
+          url = 'data:image/webp;base64,AA==';
+        }
+        src.set.call(this, url);
+      } });
+      failedDecode = await selectEngine();
+    } finally { Object.defineProperty(HTMLImageElement.prototype, 'src', src); }
+    const decodeFallback = await read(fixtureDraws);
+    const drive = await selectEngine();
+    if (drive.renderBackend !== 'game-engine') throw new Error(drive.error ?? 'Shared driving did not activate');
+    const distant = identity.slice();
+    distant[0] = distant[5] = 18000;
+    distant[14] = 19000;
+    const horizonView = { ...camera, logarithmicDepth: true, far: 30000, fogDistance: 10000 };
+    result.horizon = { sky: await read([], horizonView),
+      fog: await read([{ mesh: sharedMesh, model: distant, shadow: false }], horizonView) };
     const usedPrograms = new Set();
     result.styles = [];
     for (const [i, { quality, view }] of configs.entries()) {
       graphics.setQuality(quality);
       const enhanced = await capture(taggedBoard, view);
-      const current = gl.getParameter(gl.CURRENT_PROGRAM);
+      const outdoor = graphics.outdoor;
+      const facade = outdoor.meshes.records.get(taggedBoard[0].mesh).instances[0].solid.material[0];
+      const current = outdoor.renderer.properties.get(facade).currentProgram.program;
+      const logDepth = gl.getUniformLocation(current, 'logDepthBufFC');
       usedPrograms.add(current);
       const { frame, legacyExact } = baselines[i], width = canvas.width, height = canvas.height;
       const imageX = x => Math.floor(width * (.5 + x / span));
       const imageY = y => Math.floor(height * (.5 + (y - 2) / span));
-      const colorAt = (pixels, x, y) => pixels[(imageY(y) * width + imageX(x)) * 4 + 1];
-      const regions = {};
+      const regions = {}, wall = [];
       for (const { name, x: [a, b] } of [...swatches, { name: 'sky', x: [-6, 6] }]) {
         let changed = 0, count = 0;
         const [lowY, highY] = name === 'sky' ? [7.3, 8.6] : [-2.7, 6.7];
         for (let y = imageY(lowY); y <= imageY(highY); y++) {
           for (let x = imageX(a + .15); x <= imageX(b - .15); x++) {
-            if (materiallyChanged(frame, enhanced, (y * width + x) * 4)) changed++;
+            const offset = (y * width + x) * 4;
+            if (materiallyChanged(frame, enhanced, offset)) changed++;
+            if (name === 'facade') wall.push(enhanced[offset + 1]);
             count++;
           }
         }
         regions[name] = changed / count;
       }
+      wall.sort((a, b) => a - b);
       result.styles.push({
         quality, logarithmicDepth: view.logarithmicDepth, legacyExact, regions, width,
-        facadeContrast: [frame, enhanced].map(pixels => colorAt(pixels, -5, .15) - colorAt(pixels, -5, 2)),
+        facade: Boolean(facade.map && facade.normalMap),
+        windowContrast: wall[Math.floor(wall.length * .85)] - wall[Math.floor(wall.length * .15)],
         shadowSize: graphics.shadowSize, style: graphics.style,
-        softShadows: gl.getUniform(current, gl.getUniformLocation(current, 'softShadows')),
+        high: outdoor.studio.high, logDepth: logDepth ? gl.getUniform(current, logDepth) : null,
         error: gl.getError(),
       });
     }
@@ -714,7 +861,13 @@ async function browserFixture(moduleUrl) {
       },
     };
     result.flightGround = [];
-    for (const [kind, definition] of [['modern', world], ['original', original]]) {
+    const flights = [['modern', world], ['original', original]];
+    for (const [kind, definition, shared] of [...flights, ...flights.map(sample => [...sample, true])]) {
+      if (shared && !graphics.outdoor) {
+        graphics.setOutdoorScene('flight');
+        const engine = await selectEngine();
+        if (engine.renderBackend !== 'game-engine') throw new Error(engine.error ?? 'Shared flight did not activate');
+      }
       let groundGeometry;
       const flight = new FlightScene({ mesh(geometry) {
         const mesh = graphics.mesh(geometry);
@@ -747,14 +900,16 @@ async function browserFixture(moduleUrl) {
           };
           const actual = await pixels(draws);
           const actualImage = image;
-          const handle = gl.getParameter(gl.CURRENT_PROGRAM);
-          const matrix = gl.getUniform(handle, gl.getUniformLocation(handle, 'viewProjection'));
+          const eye = graphics.outdoor?.eye, handle = gl.getParameter(gl.CURRENT_PROGRAM);
+          const matrix = eye ? eye.projectionMatrix.clone().multiply(eye.matrixWorldInverse).elements
+            : gl.getUniform(handle, gl.getUniformLocation(handle, 'viewProjection'));
           const reference = await pixels(kind === 'original' ? draws.filter(draw => draw.mesh !== flight.sea)
             : draws.map(draw => draw.mesh === flight.ground ? { ...draw, mesh: isolatedRunway } : draw));
           const referenceImage = image;
           const sky = await pixels([]);
           const y = kind === 'original' ? 0.008 : 8.045, halfWidth = kind === 'original' ? 2000 : 20;
           const project = ([x, z]) => {
+            if (eye) z = -z;
             const w = matrix[3] * x + matrix[7] * y + matrix[11] * z + matrix[15];
             return [(matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12]) / w * canvas.width / 2 + canvas.width / 2,
               (matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13]) / w * canvas.height / 2 + canvas.height / 2];
@@ -776,7 +931,8 @@ async function browserFixture(moduleUrl) {
             if ([0, 1, 2].some(channel => Math.abs(reference[offset + channel] - sky[offset + channel]) > 2)) visible++;
             if ([0, 1, 2].some(channel => Math.abs(actual[offset + channel] - reference[offset + channel]) > 2)) covered++;
           }
-          const sample = { kind, quality, mode, altitude, tested, visible, covered, error: gl.getError() };
+          const sample = { kind: shared ? `outdoor-${kind}` : kind, quality, mode, altitude, tested, visible, covered,
+            backend: graphics.renderBackend, error: gl.getError() };
           if (actualImage) {
             sample.actualImage = actualImage;
             sample.referenceImage = referenceImage;
@@ -786,43 +942,9 @@ async function browserFixture(moduleUrl) {
       }
     }
 
-    // The actual served module is rejected once by CDP, then retried on this same graphics/context.
-    canvas.style.width = canvas.style.height = '64px';
+    canvas.style.width = canvas.style.height = '192px';
     graphics.setQuality('balanced');
     graphics.setOutdoorScene('foundry');
-    const sharedMesh = graphics.mesh(geometry), sharedActor = graphics.mesh(ghostGeometry);
-    const fixtureDraws = [{ mesh: sharedMesh, shadow: false }];
-    const fixtureActor = { mesh: sharedActor, shadow: false };
-    const polygonalBefore = await read(fixtureDraws);
-    async function selectEngine() {
-      let settled = false, error = null;
-      const requested = Promise.resolve().then(() => graphics.setStyle('realistic'))
-        .catch(reason => { error = String(reason); }).finally(() => { settled = true; });
-      const deadline = performance.now() + 10000;
-      while (!settled && performance.now() < deadline) {
-        graphics.render(fixtureDraws, camera, 0);
-        await new Promise(requestAnimationFrame);
-      }
-      if (!settled) throw new Error('The shared style request never settled');
-      await requested;
-      await drain();
-      return { style: graphics.style, ...graphics.diagnostics(), error };
-    }
-    const failedEngine = await selectEngine();
-    const polygonalFallback = await read(fixtureDraws);
-    const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
-    let failedDecode, corrupt = true;
-    try {
-      Object.defineProperty(HTMLImageElement.prototype, 'src', { ...src, set(url) {
-        if (corrupt && url.startsWith('data:image/webp;')) {
-          corrupt = false;
-          url = 'data:image/webp;base64,AA==';
-        }
-        src.set.call(this, url);
-      } });
-      failedDecode = await selectEngine();
-    } finally { Object.defineProperty(HTMLImageElement.prototype, 'src', src); }
-    const decodeFallback = await read(fixtureDraws);
     const enabledEngine = await selectEngine();
     const methods = ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced'];
     let engineStack = null;
@@ -860,7 +982,7 @@ async function browserFixture(moduleUrl) {
 }
 
 test('real WebGL2: styling, queue, shadows, transparency, flight depth and map roads',
-  { skip: process.env.GRAPHICS_BROWSER !== '1', timeout: 60000 }, async () => {
+  { skip: process.env.GRAPHICS_BROWSER !== '1', timeout: 120000 }, async () => {
     const base = new URL(process.env.STUNT_URL ?? 'http://127.0.0.1:5188/stunt-car-racer/');
     assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(base.hostname));
     const moduleUrl = new URL('engine/graphics.js', base).href;
@@ -885,7 +1007,7 @@ test('real WebGL2: styling, queue, shadows, transparency, flight depth and map r
         const id = ++nextId, timeout = setTimeout(() => {
           pending.delete(id);
           reject(new Error(`CDP timeout: ${method}`));
-        }, 15000);
+        }, method === 'Runtime.evaluate' ? 90000 : 15000);
         pending.set(id, { resolve, reject, timeout });
         socket.send(JSON.stringify({ id, method, params }));
       });
@@ -1023,6 +1145,7 @@ test('real WebGL2: styling, queue, shadows, transparency, flight depth and map r
         }
         for (const sample of result.flightGround) {
           assert.equal(sample.error, 0, 'flight depth rendering must not emit WebGL errors');
+          assert.equal(sample.backend, sample.kind.startsWith('outdoor-') ? 'game-engine' : 'polygonal');
           assert.ok(sample.tested > 25, `The ${sample.kind}/${sample.mode} ground interior must actually be visible`);
           assert.ok(sample.visible > sample.tested * 0.99, 'a missing terrain draw must not masquerade as stable ground');
           assert.equal(sample.covered, 0,
@@ -1074,6 +1197,8 @@ test('real WebGL2: styling, queue, shadows, transparency, flight depth and map r
       assert.ok(street.pixels.filter((p, i) => Math.abs(p - street.rebased[i]) <= 2).length > street.pixels.length * .98,
         'asphalt aggregate stays fixed when the camera/world origin shifts by 2048 m');
       assert.equal(result.defaultStyle, 'polygonal');
+      assert.ok(result.horizon.sky.every((value, i) => Math.abs(value - result.horizon.fog[i]) <= 3),
+        `the horizon must meet the far fog without a bright band: ${JSON.stringify(result.horizon)}`);
       assert.equal(result.realisticProgramsRetired, true);
       assert.equal(result.pendingOnSwitch, 1, 'A style switch cannot discard an in-flight receipt');
       for (const sample of result.styles) {
@@ -1084,11 +1209,14 @@ test('real WebGL2: styling, queue, shadows, transparency, flight depth and map r
         assert.equal(sample.restoredExactly, true, `${testCase}: the entire Polygonal frame must round trip unchanged`);
         assert.equal(sample.shadowSize, sample.quality === 'high' ? 2048 : 1024, testCase);
         assert.equal(sample.width, sample.quality === 'high' ? 336 : 192, testCase);
-        assert.equal(Boolean(sample.softShadows), sample.quality === 'high', testCase);
+        assert.equal(sample.high, sample.quality === 'high', testCase);
+        assert.equal(sample.facade, true, `${testCase}: the facade must use Outdoor's surface and normal maps`);
+        assert.ok(sample.windowContrast > 22, `${testCase}: windows should read against the wall: ${sample.windowContrast}`);
+        if (sample.logarithmicDepth)
+          assert.ok(Math.abs(sample.logDepth - 2 / Math.log2(25001)) < 1e-6, 'actual linked program uses logarithmic depth');
+        else assert.equal(sample.logDepth, null, 'linear-depth cameras keep the early-Z path');
         for (const [surface, changed] of Object.entries(sample.regions))
           assert.ok(changed > .34, `${testCase}: ${surface} materially changed only ${changed} of its interior`);
-        assert.ok(sample.facadeContrast[1] > sample.facadeContrast[0] + 12,
-          `${testCase}: a window bay is visibly recessed compared with its original wall: ${sample.facadeContrast}`);
       }
       const phases = result.materialPhases;
       assert.equal(phases.error, 0);

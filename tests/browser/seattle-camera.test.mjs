@@ -84,6 +84,20 @@ test('a snapped Seattle chase view still guards the sightline to the car and cen
   assert.deepEqual(chase(solver, sideWall), centered);
 });
 
+test('a wall-retracted Seattle side view still fits the whole vehicle on a phone', () => {
+  const camera = new SeattleCamera(flat), phone = { width: 360, height: 800 };
+  const wall = { id: 9, bottom: 0, top: 16, ring: [[6, -6], [7, -6], [7, 6], [6, 6]] };
+  camera.setView('right');
+  const view = camera.update(chaseCamera(), { ...player, x: 0, z: 0, yaw: 0 }, dt, 'chase', false, 0, phone, [wall]);
+  assert.ok(view.clear && view.corrected && view.eye[0] > 5 && view.eye[0] < 6);
+  const matrix = lookAt(view.eye, view.target, view.up);
+  for (const x of [-1.34, 1.34]) for (const y of [-1, 1.6]) for (const z of [-2.14, 2.14]) {
+    const [horizontal, vertical, depth] = transform(matrix, [x, player.y + y, z]);
+    const half = depth * Math.tan(view.fov / 2);
+    assert.ok(depth > .12 && Math.abs(horizontal) < half * phone.width / phone.height && Math.abs(vertical) < half);
+  }
+});
+
 test('cockpit glances rotate the gaze in the moving car’s frame without moving the pilot eye', () => {
   const solver = new SeattleCamera(flat);
   const driver = { ...player, yaw: .8, pitch: .13, roll: -.2, speed: 13 };
@@ -150,23 +164,24 @@ test('an off-road player already inside a building still gets an exterior lens w
   assert.ok(Math.abs(blocked.eye[0]) > 6.4, 'Keep the lens outside even when there is no clear view of the car.');
 });
 
-test('the full portrait ready orbit fits in the measured toolbar-to-title gap beside the track card', () => {
-  const phone = { width: 360, height: 800 }, solver = new SeattleCamera(flat);
+test('the entire Seattle garage orbit stays clear of the desktop track card and narrow phone overlays', () => {
+  const solver = new SeattleCamera(flat);
   const building = { id: way[0], ring: way[3], bottom: 0, top: 11.8 };
   const local = ([x, y, z]) => [x, y, z - 8192];
-  const body = pose(local([player.x, player.y, player.z]), player.yaw);
-  for (const orbit of [-5 * Math.PI, 0, 5 * Math.PI]) {
-    const view = solver.update(chaseCamera(), player, dt, 'chase', true, orbit, phone, [building]);
+  const spawn = { ...player, y: 5.8896875 };
+  const body = pose(local([spawn.x, spawn.y, spawn.z]), spawn.yaw);
+  for (const [width, height] of [[360, 800], [1440, 1000]]) for (let step = -10; step <= 10; step++) {
+    const view = solver.update(chaseCamera(), spawn, dt, 'chase', true, step * Math.PI / 2, { width, height }, [building]);
     assert.equal(view.clear, true);
-    const matrix = multiply(perspective(view.fov, phone.width / phone.height, .12, 25000),
+    const matrix = multiply(perspective(view.fov, width / height, .12, 25000),
       lookAt(local(view.eye), local(view.target), view.up));
     for (const x of [-1.34, 1.34]) for (const y of [-1, 1.6]) for (const z of [-2.14, 2.14]) {
       const [a, b, c] = transform(body, [x, y, z]);
       const depth = matrix[3] * a + matrix[7] * b + matrix[11] * c + matrix[15];
-      const px = (1 + (matrix[0] * a + matrix[4] * b + matrix[8] * c + matrix[12]) / depth) * phone.width / 2;
-      const py = (1 - (matrix[1] * a + matrix[5] * b + matrix[9] * c + matrix[13]) / depth) * phone.height / 2;
-      assert.ok(px > 6 && px < 154 && py > 78 && py < 165,
-        `A vehicle corner at (${px.toFixed(1)}, ${py.toFixed(1)}) must stay clear of the measured phone overlays.`);
+      const px = (1 + (matrix[0] * a + matrix[4] * b + matrix[8] * c + matrix[12]) / depth) * width / 2;
+      const py = (1 - (matrix[1] * a + matrix[5] * b + matrix[9] * c + matrix[13]) / depth) * height / 2;
+      assert.ok(width === 360 ? px > 6 && px < 154 && py > 78 && py < 165 : px > 530 && px < 1080 && py > 90 && py < 950,
+        `A vehicle corner at (${px.toFixed(1)}, ${py.toFixed(1)}) must stay clear of ${width}px garage overlays.`);
     }
   }
 });

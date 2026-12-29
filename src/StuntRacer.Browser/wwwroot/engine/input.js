@@ -77,11 +77,11 @@ export class Input {
     window.addEventListener('keydown', event => {
       if (event.target instanceof Element && (event.target.closest('button, input, select, textarea') ||
           event.code === 'Enter' && event.target.closest('.toolbar a[href]'))) return;
-      if ((this.mode === 'flight' || this.mode === 'seattle-drive') && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      if (!event.altKey && !event.ctrlKey && !event.metaKey) {
         const digit = /^(?:Digit|Numpad)([1-9])$/.exec(event.code);
         if (digit) {
           event.preventDefault();
-          if (!event.repeat) onAction(this.mode === 'flight' ? 'flight-view' : 'seattle-view', lookViews[Number(digit[1]) - 1]);
+          if (!event.repeat) onAction(this.mode === 'flight' ? 'flight-view' : 'drive-view', lookViews[Number(digit[1]) - 1]);
           return;
         }
       }

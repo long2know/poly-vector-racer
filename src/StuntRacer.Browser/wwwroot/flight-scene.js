@@ -5,7 +5,7 @@ import { triangulate } from './engine/triangulate.js';
 import { appendWalker, makeServiceCar, makeWalkerRig } from './world-actors.js';
 import { airframes } from './flight-airframes.js';
 
-const steel = [0.31, 0.36, 0.38], dark = [0.045, 0.065, 0.08], orange = [1, 0.27, 0.045];
+const steel = [0.31, 0.36, 0.38], dark = [0.045, 0.065, 0.08];
 const phosphor = [0.23, 0.87, 0.53];
 const pilotEye = [0, 1.59, .89];
 const cockpitFov = 72 * Math.PI / 180;
@@ -14,6 +14,8 @@ const viewSteps = { forward: 0, 'forward-left': -1, 'forward-right': 1, left: -2
 const orbitPitchLimit = 50 * Math.PI / 180;
 const displayFrames = [-1, 0, 1].map(side =>
   pose([side * .61, side === 0 ? .81 : .93, 2.45 - Math.abs(side) * .11], .21 * side, -.24));
+const combinerRim = [[-.296, 1.36, 2.91], [-.337, 1.72, 3.0], [-.304, 1.88, 3.06], [-.249, 1.914, 3.07],
+  [.249, 1.914, 3.07], [.304, 1.88, 3.06], [.337, 1.72, 3.0], [.296, 1.36, 2.91]];
 
 export function flightReadouts(aircraft, world) {
   const runway = world.landingSurfaces.reduce((best, surface) => {
@@ -38,31 +40,6 @@ export function aircraftFrame(aircraft) {
   return new Float32Array([...right, 0, ...up, 0, ...forward, 0, aircraft.x, aircraft.y, aircraft.z, 1]);
 }
 
-function makeJet() {
-  const jet = new Builder();
-  jet.box([0, 0, -0.5], [1.65, 1.5, 10.5], steel, 2);
-  jet.box([0, 0.25, 1.5], [1.3, 1.25, 5], [0.39, 0.44, 0.45], 2);
-  const tip = [0, -0.04, 8.3], nose = [[-0.65, -0.45, 4], [0.65, -0.45, 4], [0.65, 0.7, 4], [-0.65, 0.7, 4]];
-  for (let i = 0; i < 4; i++) jet.triangle(nose[i], nose[(i + 1) % 4], tip, [0.45, 0.49, 0.48], 2);
-  for (const side of [-1, 1]) {
-    const wing = [[side * 0.7, -0.05, 2], [side * 5.7, -0.25, -2.7],
-      [side * 5.8, -0.25, -4.1], [side * 0.7, -0.05, -2.4]];
-    jet.quad(...wing, steel, 2);
-    jet.quad(...wing.map(point => add(point, [0, -0.17, 0])).reverse(), [0.20, 0.25, 0.28], 2);
-    for (let i = 0; i < 4; i++) jet.quad(wing[i], wing[(i + 1) % 4],
-      add(wing[(i + 1) % 4], [0, -0.17, 0]), add(wing[i], [0, -0.17, 0]), [0.22, 0.27, 0.29], 2);
-    jet.box([side * 5.72, -0.2, -3.2], [0.16, 0.18, 2.2], orange);
-    jet.quad([side * 0.65, 0.15, -3.8], [side * 3.1, 0.08, -6.0],
-      [side * 3, 0.08, -7.2], [side * 0.6, 0.15, -6.1], steel, 2);
-    jet.quad([side * 0.75, 0.5, -2.6], [side * 1.55, 3.3, -5.3],
-      [side * 1.7, 3.2, -6.6], [side * 0.8, 0.5, -6.1], [0.27, 0.33, 0.36], 2);
-    jet.beam([side * 0.72, -0.25, -4.5], [side * 0.72, -0.25, -6.6], 0.55, dark, 2, 12);
-    jet.box([side * 0.91, -0.25, 0.3], [0.4, 0.85, 2.1], dark, 2);
-    jet.box([side * 0.85, 1.0, -5.9], [0.2, 0.5, 0.15], orange);
-  }
-  return jet;
-}
-
 function makeCanopy() {
   const glass = new Builder();
   const tint = [0.2, 0.62, 0.7], material = surfaceFinish.glass;
@@ -75,15 +52,10 @@ function makeCanopy() {
 
 function makeGear(airframe, clearance) {
   const gear = new Builder();
-  const wheels = airframe ? [
-    ...[-1, 1].map(side => {
-      const [x, z, anchorX, anchorY] = airframe.mainGear;
-      return [side * x, z, side * anchorX, anchorY];
-    }),
-    airframe.noseGear,
-  ] : [[-1.1, -2], [1.1, -2], [0, 4.1]];
-  const lift = airframe ? clearance - 2.4 : 0;
-  for (const [x, z, anchorX = x * .65, anchorY = -.6] of wheels) {
+  const [mainX, mainZ, mountX, mountY] = airframe.mainGear;
+  const wheels = [[-mainX, mainZ, -mountX, mountY], airframe.mainGear, airframe.noseGear];
+  const lift = airframe === airframes.f18 ? 0 : clearance - 2.4;
+  for (const [x, z, anchorX, anchorY] of wheels) {
     gear.beam([anchorX, anchorY + lift, z], [x, -2.0, z], 0.1, [0.6, 0.64, 0.62], 2, 8);
     gear.cylinder([x, -2.05, z], 0.35, 0.28, dark, 0, 12);
   }
@@ -148,9 +120,7 @@ function makeCockpit() {
   for (let row = 0; row < 2; row++) for (let key = 0; key < 7; key++)
     shell.box([-.15 + key * .05, 1.18 + row * .036, 2.379], [.027, .021, .016],
       key % 3 === 0 ? edge : dark, 2);
-  const base = [[-.296, 1.36, 2.91], [.296, 1.36, 2.91]];
-  const rim = [base[0], [-.337, 1.72, 3.0], [-.304, 1.88, 3.06], [-.249, 1.914, 3.07],
-    [.249, 1.914, 3.07], [.304, 1.88, 3.06], [.337, 1.72, 3.0], base[1]];
+  const rim = combinerRim, base = [rim[0], rim.at(-1)];
   for (let i = 1; i < rim.length - 1; i++) glass.triangle(rim[0], rim[i], rim[i + 1], [.12, .43, .34], 4);
   for (let i = 1; i < rim.length; i++)
     shell.beam(rim[i - 1], rim[i], .005, edge, 2, 4);
@@ -180,7 +150,7 @@ function paintRunway(mesh, points) {
   }
 }
 
-function makeWorld(world) {
+function makeWorld(world, lots) {
   const sea = new Builder(), ground = new Builder(), buildings = new Builder();
   if (!world.geography) sea.quad([-50000, world.seaHeight - 0.02, -50000], [-50000, world.seaHeight - 0.02, 50000],
     [50000, world.seaHeight - 0.02, 50000], [50000, world.seaHeight - 0.02, -50000],
@@ -243,6 +213,7 @@ function makeWorld(world) {
       Math.abs(z - item.centerZ) < item.length / 2 && item.heading === 0);
     if (!island) continue;
     const height = 10 + rng() * 65, width = 25 + rng() * 50;
+    lots.push({ island, x, z, width, height });
     buildings.box([x, island.height + height / 2, z], [width, height, width],
       [0.39 + rng() * 0.12, 0.43, 0.39], surfaceFinish.metalConcrete);
   }
@@ -253,9 +224,9 @@ export class FlightScene {
   constructor(graphics, world, aircraftId = 'f18') {
     this.graphics = graphics;
     this.world = world;
-    const airframe = Object.hasOwn(airframes, aircraftId) ? airframes[aircraftId] : null;
-    this.aircraftId = airframe ? aircraftId : 'f18';
-    this.cameraScale = airframe?.cameraScale ?? 1;
+    this.aircraftId = Object.hasOwn(airframes, aircraftId) ? aircraftId : 'f18';
+    const airframe = airframes[this.aircraftId];
+    this.cameraScale = airframe.cameraScale;
     const landmarks = [];
     for (const object of world.sourceWorld?.objects ?? []) {
       const id = Number(object.name.match(/^Original scenery (\d+)$/)?.[1]);
@@ -265,7 +236,8 @@ export class FlightScene {
         centerX: (Math.min(...x) + Math.max(...x)) / 2, centerZ: (Math.min(...z) + Math.max(...z)) / 2 });
     }
     this.navigationWorld = { ...world, landingSurfaces: [...world.landingSurfaces, ...landmarks] };
-    const geometry = makeWorld(world), island = world.islands[0];
+    this.lots = [];
+    const geometry = makeWorld(world, this.lots), island = world.islands[0];
     this.track = {
       name: world.name, length: 0, edges: [],
       points: world.sourceWorld ? world.sourceWorld.mapOutline : world.geography ? [] : [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, z]) => ({
@@ -273,7 +245,7 @@ export class FlightScene {
       }))
     };
     for (const [name, mesh] of Object.entries(geometry)) this[name] = mesh.vertices.length ? graphics.mesh(mesh) : null;
-    this.jet = graphics.mesh(airframe ? airframe.build() : makeJet());
+    this.jet = graphics.mesh(airframe.build());
     this.canopy = graphics.mesh(makeCanopy());
     this.gear = graphics.mesh(makeGear(airframe, world.gearClearance ?? 2.4));
     const interior = makeCockpit();
@@ -301,7 +273,7 @@ export class FlightScene {
     }
     this.instrumentScales = graphics.mesh(scales);
     const flame = new Builder();
-    const [exhaustX, exhaustY, exhaustZ, exhaustRadius] = airframe?.nozzle ?? [.72, -.25, -6.6, .42];
+    const [exhaustX, exhaustY, exhaustZ, exhaustRadius] = airframe.nozzle;
     for (const side of [-1, 1])
       flame.beam([side * exhaustX, exhaustY, exhaustZ], [side * exhaustX, exhaustY, exhaustZ - 4.6],
         exhaustRadius, [.23, .47, 1], 4, 10);
@@ -325,16 +297,24 @@ export class FlightScene {
     this.flightView = 'orbit';
   }
 
-  update(state, dt, mode = 'chase') {
-    const aircraft = state.flight.aircraft, matrix = aircraftFrame(aircraft);
+  update(state, dt, mode = 'chase', origin = null) {
+    const { aircraft, display, configuration } = state.flight;
+    // Localize before any Float32 matrix products: at continental coordinates
+    // a single ULP can exceed the entire depth of a cockpit instrument.
+    const matrix = aircraftFrame(origin ?
+      { ...aircraft, x: aircraft.x - origin[0], z: aircraft.z - origin[2] } : aircraft);
+    const flight = { id: this.aircraftId, view: this.flightView, display, configuration, traffic: [] };
     const position = [aircraft.x, aircraft.y, aircraft.z];
     const forward = [aircraft.forward.x, aircraft.forward.y, aircraft.forward.z];
     const up = [aircraft.up.x, aircraft.up.y, aircraft.up.z];
     const ready = state.phase === 'ready', cockpit = !ready && mode === 'cockpit';
     const destination = this.world.geography?.destination;
     const draws = this.sea ? [{ mesh: this.sea, model: pose([aircraft.x, 0, aircraft.z]), shadow: false }] : [];
-    if (this.ground) draws.push({ mesh: this.ground });
-    if (this.buildings) draws.push({ mesh: this.buildings });
+    const ground = this.ground && { mesh: this.ground }, buildings = this.buildings && { mesh: this.buildings };
+    if (ground) draws.push(ground);
+    if (buildings) draws.push(buildings);
+    if (!this.world.sourceWorld && !this.world.geography && !this.world.atlas && this.world.islands.length)
+      flight.islands = { ground, buildings, lots: this.lots };
     if (state.flight.activity) {
       const { apron, actors } = state.flight.activity;
       if (!this.activityApron) {
@@ -352,15 +332,22 @@ export class FlightScene {
           appendWalker(draws, this.walkerRig, actor);
         } else if (actor.kind === 'aircraft' || actor.kind === 'service-car') {
           const mesh = actor.kind === 'aircraft' ? this.jet : (this.serviceCar ??= makeServiceCar(this.graphics));
-          draws.push({ mesh, model: pose([actor.x, actor.y, actor.z], actor.yaw, actor.pitch, actor.roll) });
+          const draw = { mesh, model: pose([actor.x, actor.y, actor.z], actor.yaw, actor.pitch, actor.roll) };
+          draws.push(draw);
+          if (actor.kind === 'aircraft') flight.traffic.push(draw);
         } else throw new Error(`Unknown ambient world actor: ${actor.kind}`);
       }
     }
+    const playerStart = draws.length;
     if (cockpit) {
       const readout = flightReadouts(aircraft, this.navigationWorld);
+      flight.readout = readout;
+      flight.displayFrames = displayFrames;
+      flight.combinerRim = combinerRim;
       const displayModel = (i, p, roll, size) => multiply(matrix,
         multiply(displayFrames[i], pose(p, 0, 0, roll, size)));
-      draws.push({ mesh: this.cockpit, model: matrix, shadow: false });
+      flight.body = { mesh: this.cockpit, model: matrix, shadow: false };
+      draws.push(flight.body);
       draws.push({ mesh: this.combiner, model: matrix, opacity: .095, shadow: false });
       draws.push({ mesh: this.instrumentScales, model: matrix, shadow: false });
       draws.push({ mesh: this.instrumentLine, shadow: false,
@@ -373,16 +360,25 @@ export class FlightScene {
       }
     }
     else {
-      draws.push({ mesh: this.jet, model: matrix }, { mesh: this.canopy, model: matrix, opacity: 0.65, shadow: false });
-      if (aircraft.gearDown) draws.push({ mesh: this.gear,
-        model: multiply(matrix, pose([0, 2.4 - this.world.gearClearance, 0])) });
-      if (aircraft.afterburner) draws.push({ mesh: this.flame, model: matrix, shadow: false });
+      flight.body = { mesh: this.jet, model: matrix };
+      flight.canopy = { mesh: this.canopy, model: matrix, opacity: 0.65, shadow: false };
+      draws.push(flight.body, flight.canopy);
+      if (aircraft.gearDown) {
+        flight.gear = { mesh: this.gear, model: multiply(matrix, pose([0, 2.4 - (this.world.gearClearance ?? 2.4), 0])) };
+        draws.push(flight.gear);
+      }
+      if (aircraft.afterburner) {
+        flight.flame = { mesh: this.flame, model: matrix, shadow: false };
+        draws.push(flight.flame);
+      }
     }
+    if (origin) for (let i = playerStart; i < draws.length; i++) draws[i].local = true;
     this.previewTime += dt;
     let eye, target, cameraUp = [0, 1, 0];
     const preview = ready && (!destination || aircraft.onGround);
     if (cockpit) {
       eye = transform(matrix, pilotEye);
+      if (origin) eye = add(eye, origin);
       const right = normalize(cross(up, forward));
       target = add(eye, scale(add(scale(forward, Math.cos(this.viewYaw)), scale(right, Math.sin(this.viewYaw))), 180));
       cameraUp = up;
@@ -415,7 +411,10 @@ export class FlightScene {
       this.target = lerp3(this.target, target, blend);
     }
     this.mode = activeMode;
-    return { draws, camera: { eye: this.eye, target: this.target, up: cameraUp,
+    flight.mode = activeMode;
+    const outdoor = { flight, world: this.world, player: aircraft, eye: this.eye,
+      seconds: state.flight.time ?? state.time ?? 0, phase: state.phase };
+    return { draws, outdoor, camera: { eye: this.eye, target: this.target, up: cameraUp,
       fov: cockpit ? cockpitFov : 65 * Math.PI / 180, far: 30000, fogDistance: 10000, logarithmicDepth: true } };
   }
 

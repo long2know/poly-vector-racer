@@ -3,6 +3,7 @@ import { add, angleMix, cross, lerp3, mix, multiply, normalize, pose, random, sc
 import { buildCourseScenery } from './course-scenery.js';
 import { buildEv6 } from './ev6-geometry.js';
 import { loopEdgeTint, prepareStuntLoop, stuntChaseCamera } from './stunt-approach.js';
+import { DriveCamera } from './world-drive-camera.js';
 
 const colors = {
   steel: [0.20, 0.25, 0.25], dark: [0.055, 0.068, 0.075], orange: [0.98, 0.24, 0.035],
@@ -351,8 +352,9 @@ export class RaceScene {
   cameraTarget = null;
   previousMode = null;
 
-  constructor(graphics, track, geometry = null) {
+  constructor(graphics, track, geometry = null, cameraControls = new DriveCamera()) {
     this.graphics = graphics;
+    this.cameraControls = cameraControls;
     const { points } = track;
     this.track = { ...track, points: points.map((p, i) => {
       const edge = track.edges?.[i];
@@ -367,6 +369,7 @@ export class RaceScene {
     this.land = graphics.mesh(landscape.land);
     this.props = graphics.mesh(landscape.props);
     const { road, loopDeck } = geometry ?? makeTrack(this.track, this.loop);
+    this.cameraControls.indexDeck(road, loopDeck);
     this.road = graphics.mesh(road);
     if (loopDeck?.vertices.length) {
       const mesh = graphics.mesh(loopDeck);
@@ -412,6 +415,15 @@ export class RaceScene {
 
   update(state, dt, mode = 'chase', compatibility = null) {
     const car = state.player, position = [car.x, car.y, car.z], ready = state.phase === 'ready';
+    if (state.tick < this.lastTick || this.lastPosition && (state.recoveries !== this.lastRecoveries ||
+        Math.hypot(car.x - this.lastPosition[0], car.z - this.lastPosition[2]) > 24)) {
+      this.cameraYaw = undefined;
+      this.previousMode = null;
+      this.cameraControls.reset();
+    }
+    this.lastTick = state.tick;
+    this.lastRecoveries = state.recoveries;
+    this.lastPosition = position;
     const rig = compatibility?.sourcePhysicsActive
       ? [compatibility.contactSpanMetres / 2.12, 1, compatibility.contactAxleDistanceMetres / 2.52] : [1, 1, 1];
     const body = pose(position, car.yaw, car.pitch, car.roll, rig);
@@ -433,12 +445,21 @@ export class RaceScene {
     }
     draws.push(...wheels);
     if (car.boosting) draws.push({ mesh: this.flame, model: body, shadow: false });
+    let rival;
     if (state.paceCar) {
       const pace = state.paceCar;
       const matrix = pose([pace.x, pace.y, pace.z], pace.yaw, pace.pitch, pace.roll);
-      draws.push({ mesh: this.pace, model: matrix });
-      for (let i = 0; i < 4; i++) draws.push({ mesh: this.wheel, model: multiply(matrix,
-        pose([i % 2 ? 1.06 : -1.06, -0.48, i < 2 ? 1.3 : -1.22], 0, -this.spin)) });
+      const body = { mesh: this.pace, model: matrix }, wheels = [];
+      if (ready || state.phase === 'countdown') this.rivalSpin = 0;
+      if (state.phase === 'racing') this.rivalSpin = (this.rivalSpin ?? 0) + pace.speed * dt / .52;
+      for (let i = 0; i < 4; i++) {
+        const y = -.48 + ((pace.suspension?.[i] ?? .5) - .5) * .24;
+        wheels.push({ mesh: this.wheel, model: multiply(matrix,
+          pose([i % 2 ? 1.06 : -1.06, y, i < 2 ? 1.3 : -1.22],
+            i < 2 ? pace.steer * .35 : 0, -(this.rivalSpin ?? 0))) });
+      }
+      draws.push(body, ...wheels);
+      rival = { car: pace, style: 'coupe', mode: 'exterior', body, wheels };
     }
     if (state.trial && state.trial.success === null) {
       draws.push({ mesh: this.checkpointGate,
@@ -462,7 +483,7 @@ export class RaceScene {
     const forward = spatial ? normalize([body[8], body[9], body[10]]) : [Math.sin(car.yaw), 0, Math.cos(car.yaw)];
     const right = spatial ? normalize([body[0], body[1], body[2]]) : [Math.cos(car.yaw), 0, -Math.sin(car.yaw)];
     const vehicleUp = spatial ? normalize([body[4], body[5], body[6]]) : [0, 1, 0];
-    let eye, target, up = [0, 1, 0], fov;
+    let eye, target, up = [0, 1, 0], fov, boom;
     if (activeMode === 'cockpit') {
       eye = transform(body, [0, 0.94, -0.35]);
       target = transform(body, [car.steer * 0.22, 0.88, 30]);
@@ -475,6 +496,8 @@ export class RaceScene {
       fov = 63 * Math.PI / 180;
     } else {
       const distance = 7.8 + Math.min(Math.abs(car.speed) * 0.027, 1.5);
+      const height = 3.1 + (spatial ? 0 : Math.abs(car.speed) * .014);
+      if (this.cameraControls.view !== 'forward') boom = { forward, right, back: distance, height };
       fov = (65 + Math.min(Math.abs(car.speed) * 0.11, 6)) * Math.PI / 180;
       if (spatial) {
         ({ eye, target, fov } = stuntChaseCamera(
@@ -483,7 +506,7 @@ export class RaceScene {
       } else {
         this.cameraYaw = this.cameraYaw === undefined ? car.yaw : angleMix(this.cameraYaw, car.yaw, 1 - Math.exp(-dt * 5));
         const trailing = [-Math.sin(this.cameraYaw), 0, -Math.cos(this.cameraYaw)];
-        eye = add(add(position, scale(trailing, distance)), [0, 3.1 + Math.abs(car.speed) * 0.014, 0]);
+        eye = add(add(position, scale(trailing, distance)), [0, height, 0]);
         eye[1] = Math.max(2, eye[1]);
         target = add(add(position, scale(forward, 4.7)), [0, 0.65, 0]);
       }
@@ -506,9 +529,20 @@ export class RaceScene {
     const outdoor = {
       track: this.track, land: this.land, props: this.props, road: this.road,
       player: car, phase: state.phase, eye: camera.eye,
+      seconds: (state.tick ?? 0) * (compatibility?.simulationStepSeconds ?? 1 / 120), recoveries: state.recoveries ?? 0,
       vehicle: { style: this.vehicleStyle, mode: activeMode, body: bodyDraw, steering: steeringDraw, wheels },
+      rival,
     };
-    return { draws, camera, outdoor };
+    return this.finishFrame({ draws, camera, outdoor }, state, dt, boom);
+  }
+
+  finishFrame(frame, state, dt, boom) {
+    this.driveCamera = this.cameraControls.apply(frame.camera, state.player, dt, frame.outdoor.vehicle.mode, {
+      canvas: this.graphics.canvas, city: state.city && this.world, groundY: this.world?.groundY,
+      body: frame.outdoor.vehicle.body.model, boom,
+    });
+    frame.outdoor.eye = frame.camera.eye;
+    return frame;
   }
 
   checkpointFrame(progress) {

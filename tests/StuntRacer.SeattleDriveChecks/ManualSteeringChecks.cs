@@ -31,6 +31,13 @@ internal static class ManualSteeringChecks
         var fastHeading = Angle(fastTurn.PathHeading - fast.PathHeading);
         Check(fastTurn.Speed > 25 && fastYaw is > 0 and < .035 && fastHeading is > 0 and < .015,
             $"A turn at {fast.Speed:F1} m/s must not snap the yaw ({fastYaw:F4} rad) or path ({fastHeading:F4} rad).");
+
+        var slide = Drive(game, 72, new(1, 1, 0, false));
+        var slip = Angle(slide.PathHeading - slide.Yaw);
+        var sideSpeed = game.Snapshot.Player.LateralSlip;
+        Check(slip is < -.15 and > -.38 && Math.Abs(sideSpeed - slide.Speed * Math.Tan(slip)) < 1e-7,
+            $"Manual hard steering must slide outward on the real street ({slip:F3} rad, {sideSpeed:F2} m/s).");
+        Console.WriteLine($"Seattle: {slide.Speed:F1} m/s, yaw/path {slide.Yaw:F3}/{slide.PathHeading:F3}, slip {sideSpeed:F2} m/s.");
     }
 
     private static void CheckTurn(SeattleDrivingSession game, string name, int launchTicks, double steer, int holdTicks,

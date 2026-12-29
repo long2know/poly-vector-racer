@@ -82,16 +82,12 @@ preserves the session's recorded best/ghost where supported. **H / Controls**
 also lets you switch modes directly.
 
 In **Controls & Settings (? / H) → Visual Style**, choose **Polygonal** (the
-default) or **Realistic** without restarting. On **Foundry Heights** and
-**Meridian City**, Realistic loads the shared [game-engine](https://github.com/long2know/game-engine)
-Outdoor renderer for the current Racer session. It uses detailed vehicles and
-cockpits, wooded hills and ironworks at Foundry, and dressed façades, nearby
-traffic, pedestrians and street effects in Meridian. Racer still controls the
-actors, collisions and camera. No scenery pack or second game server is needed.
-If preparation fails, Polygonal stays playable and you can retry. Other scenes
-keep their existing Realistic renderer. **Graphics Quality** (High fidelity or
-Balanced) is independent. Press **F3** to check the active renderer and, when
-using Outdoor, its revision and rendered frame count.
+default) or **Realistic** without restarting. Realistic uses the shared
+[game-engine](https://github.com/long2know/game-engine) Outdoor renderer in
+all driving and flight modes. Racer still controls the actors, collisions and
+camera. If preparation fails, Polygonal stays playable and you can retry.
+**Graphics Quality** (High fidelity or Balanced) is independent. Press **F3**
+to check the active renderer and, when using Outdoor, its revision and frame count.
 
 **Vehicle Body** in the garage card or Controls selects a cage buggy, wedge GT,
 four-door sedan, hatchback, high-roof delivery van or open-bed pickup. City
@@ -205,11 +201,6 @@ Autopilot off. Steering, accelerating, braking or boosting returns control to yo
 Stops are street approaches to Seattle Great Wheel,
 Space Needle, Amazon Spheres, Lumen Field and T-Mobile Park.
 
-In chase view, drag the scene with a mouse or finger to orbit the car. **C**
-switches chase and cockpit. In either view, use the glance buttons or the
-number row or keypad: **4/6** left/right, **2** aft, **1/3/7/9** diagonals, and
-**5**, **8**, or **Center** to reset. Looking around leaves Autopilot on.
-
 Manual driving can explore dry ground within the downtown map boundary.
 Offline GPS and Autopilot use only supported mapped surface streets; leave a
 street to explore manually, and return to one to use guidance again. No bridges,
@@ -270,6 +261,17 @@ the local port. Run `npm run build` again after source changes.
 | Change camera | C | Y / Triangle |
 | Pause / resume | P | Start |
 | Sound / fullscreen / controls | M / F / H | On-screen buttons |
+
+**All driving modes:** Press **C** for chase or cockpit. Drag the scene with a
+mouse or finger in chase to orbit the car. Use the camera buttons, number row
+or keypad: **4/6** left/right, **2** front of car (aft in cockpit),
+**1/3/7/9** diagonals, **5**, **8** or **Center** to reset. Looking around
+doesn't steer the car or disengage Seattle Autopilot.
+
+**Drifting in Modern driving:** Turn hard at speed. For a brake-assisted
+drift, keep holding **W** and briefly tap **S** while steering, using throttle
+and brake together. Ease the steering or countersteer to catch the slide.
+**Space** still boosts.
 
 Press a controller button to make it visible to the browser. Controls/settings
 also offers **Classic joystick** for up/down-axis USB joystick adapters. Browser
@@ -730,6 +732,8 @@ steering/pause/boost and restoration.
 explicitly unsupported circuits).
 `STUNT_BROWSER_FOCUS=flight` runs the focused real-WASM flight input/camera/mobile
 checks; the default run includes them after the racing checks.
+`STUNT_BROWSER_FOCUS=driving-camera` checks camera snaps, two-finger orbit
+with the gas pedal held, cancellation, pause and mode changes in Meridian.
 `STUNT_BROWSER_FOCUS=flight-training` checks the native range through keyboard
 and phone input; `STUNT_BROWSER_FOCUS=world-flight-settings` checks the aircraft
 selector, landmark projection and road styling with the hosted terrain ZIP.

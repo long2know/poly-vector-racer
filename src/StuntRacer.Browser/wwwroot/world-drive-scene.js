@@ -70,30 +70,23 @@ export async function loadSeattleDrive(api, catalog) {
 export class WorldDriveScene extends RaceScene {
   constructor(graphics, world, terrain) {
     const empty = { vertices: [] };
-    super(graphics, { name: world.name, length: 0, points: [] }, { land: empty, props: empty, road: empty });
+    super(graphics, { name: world.name, length: 0, points: [] }, { land: empty, props: empty, road: empty },
+      new SeattleCamera(terrain, world.bounds));
     this.world = world;
     this.terrain = terrain;
     const assets = driveAssets.get(terrain);
     this.scenery = new WorldScenery(graphics, terrain, [], assets?.buildings);
-    this.seattleCamera = new SeattleCamera(terrain, world.bounds);
+    this.seattleCamera = this.cameraControls;
     this.walkers = new SeattleWalkers(graphics, world, terrain, assets?.roads ?? []);
     driveAssets.delete(terrain);
   }
 
-  update(state, dt, mode, compatibility) {
+  finishFrame(frame, state, dt) {
     const { x, z } = state.player;
-    if (state.tick < this.lastTick || (this.lastPosition &&
-        Math.hypot(x - this.lastPosition[0], z - this.lastPosition[1]) > 24)) {
-      this.cameraYaw = undefined;
-      this.previousMode = null;
-      this.seattleCamera.reset();
-    }
-    this.lastTick = state.tick;
-    this.lastPosition = [x, z];
-    const frame = super.update(state, dt, mode, compatibility);
+    // Use this frame's building volumes, before the scenery rebases world coordinates.
     return this.scenery.decorate(frame, x, z, {
       far: 25000, view: 'ground', appendGroundActors: frame => {
-        this.driveCamera = this.seattleCamera.update(frame.camera, state.player, dt, mode,
+        this.driveCamera = this.seattleCamera.update(frame.camera, state.player, dt, frame.outdoor.vehicle.mode,
           state.phase === 'ready', this.orbit, this.graphics.canvas, this.scenery.buildingVolumes);
         this.walkers.append(frame, state, this.scenery);
       },

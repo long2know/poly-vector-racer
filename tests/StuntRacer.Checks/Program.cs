@@ -18,8 +18,10 @@ internal static partial class Program
             ("render-schedule independence", ScheduleIndependence),
             ("throttle / brake / reverse / boost", DriveAndResources),
             ("Modern circuit launch and driven turn radius", ModernCircuitHandling),
+            ("Modern circuit high-speed outward slip and recovery", CircuitDrift),
             ("pause / countdown / restart", PauseAndRestart),
             ("real fall / impacts / recovery penalty", FallAndRecovery),
+            ("Foundry W ramp contact through crest, flight and landing", FoundryRampContact),
             ("natural jumps / suspension / ordered three-lap finish", DriveThreeLaps),
             ("whole reverse circuit cannot award a lap", ReverseCircuit),
             ("default Modern numerical baseline", DefaultGolden),
@@ -114,7 +116,7 @@ internal static partial class Program
         Fields(snapshotJson.RootElement, "player", "paceCar", "phase", "time", "lap", "laps", "lapTime",
             "bestLap", "progress", "countdown", "impact", "recoveries", "alpha", "tick", "message", "race", "trial", "ghost");
         Fields(snapshotJson.RootElement.GetProperty("player"), "x", "y", "z", "yaw", "pitch", "roll", "speed",
-            "steer", "boost", "damage", "grounded", "boosting", "suspension");
+            "steer", "boost", "damage", "grounded", "boosting", "suspension", "lateralSlip");
         Require(snapshotJson.RootElement.GetProperty("paceCar").ValueKind == JsonValueKind.Null, "unexpected rival schema");
         Console.WriteLine($"  road {track.Length:F3}m / {track.Points.Length} samples; triangle height error {maximumError:E2}m");
 
@@ -357,6 +359,26 @@ internal static partial class Program
         }
     }
 
+    private static void CircuitDrift()
+    {
+        var track = ScaledCanonicalTrack(6);
+        foreach (var steer in new[] { -1, 1 })
+        {
+            var game = NewRace(track);
+            Run(game, 4, new(0, 1, 0, false));
+            Run(game, 1, new(steer, 1, 0, false));
+            var slide = game.Snapshot.Player;
+            var angle = Math.Atan2(slide.LateralSlip, slide.Speed);
+            Console.WriteLine($"  steer={steer}, slide={slide.LateralSlip:F2}m/s, yaw/path={slide.Yaw:F3}/{slide.Yaw + angle:F3}rad");
+            Require(slide.Grounded && slide.Boost == 1 && slide.Speed > 28 && -angle * steer is > .16 and < .38,
+                "Hard steering failed to produce a bounded outward slide on real track.");
+            Run(game, .25, new(-steer, 0, 0, false));
+            Run(game, .75, Idle);
+            Require(game.Snapshot.Player.Grounded && Math.Abs(game.Snapshot.Player.LateralSlip) < .3,
+                "Steering against the slide and centering the wheel did not restore grip.");
+        }
+    }
+
     private static void PauseAndRestart()
     {
         var game = new GameSimulation();
@@ -420,6 +442,51 @@ internal static partial class Program
         Near(game.Snapshot.Player.Boost, boost, 1e-12, "recovery refilled fuel");
         Near(game.Snapshot.Progress, progress, 1e-10, "repeated recovery teleported forward");
         Console.WriteLine($"  real fall minY={minimumY:F2}m; peak damage={maximumDamage:F3}, impact={maximumImpact:F3}; +5s each recovery");
+    }
+
+    private static void FoundryRampContact()
+    {
+        var game = NewRace();
+        var minBody = double.PositiveInfinity;
+        var minWheel = double.PositiveInfinity;
+        var airborne = false;
+        var landed = false;
+        for (var tick = 1; tick <= 10 * 120; tick++)
+        {
+            game.Advance(Step, new(0, 1, 0, false));
+            if (tick < 5 * 120) continue;
+            var snapshot = game.Snapshot;
+            var car = snapshot.Player;
+            var road = game.Track.Sample(car.X, car.Z);
+            Require(road.Road && snapshot.Recoveries == 0, "Straight launch left the physical ramp or recovered.");
+            var clearance = car.Y - road.Y;
+            var front = Math.Min(Wheel(1.3, -.9), Wheel(1.3, .9));
+            var rear = Math.Min(Wheel(-1.3, -.9), Wheel(-1.3, .9));
+            minBody = Math.Min(minBody, clearance);
+            minWheel = Math.Min(minWheel, Math.Min(front, rear));
+            if (tick == 744) // 6.2 s of throttle after countdown: the uphill view, not the jump.
+            {
+                Require(snapshot.Tick == 1104 && car.Grounded && car.Speed is > 32 and < 36 && road.SlopeZ > .25 &&
+                    car.Suspension.All(c => c > 0) && clearance is >= .7 and < 1,
+                    "Expected four supported wheels on the steep approach at 6.2s.");
+                Console.WriteLine($"  6.2s: {car.Speed * 3.6:F1} km/h, center/front/rear heights {clearance:F3}/{front:F3}/{rear:F3}m");
+            }
+            if (tick == 816)
+                Require(snapshot.Tick == 1176 && !car.Grounded && car.Suspension.All(c => c == 0) &&
+                    Math.Min(front, rear) > 1.3, "The bump stop held the car to the road during actual flight at 6.8s.");
+            airborne |= !car.Grounded;
+            landed |= airborne && car.Grounded && car.Damage > 0;
+
+            double Wheel(double forward, double right)
+            {
+                var ground = game.Track.Sample(car.X + Math.Sin(car.Yaw) * forward + Math.Cos(car.Yaw) * right,
+                    car.Z + Math.Cos(car.Yaw) * forward - Math.Sin(car.Yaw) * right);
+                Require(ground.Road, "Straight approach lost a physical wheel surface.");
+                return car.Y + Math.Sin(car.Pitch) * forward + Math.Sin(car.Roll) * right - ground.Y;
+            }
+        }
+        Require(landed && minBody >= .65 && minWheel >= .69,
+            $"Missing hard landing or ramp penetration: min center/wheel={minBody:F4}/{minWheel:F4}m");
     }
 
     private static void DriveThreeLaps()
@@ -510,17 +577,17 @@ internal static partial class Program
         var corner = NewRace();
         for (var frame = 0; frame < 60 * 18; frame++)
             corner.Advance(1.0 / 60, Drive(corner, false));
-        // Foundry's low-speed power and steering gains intentionally change these Modern traces.
+        // The straight stays unchanged; the landing now respects maximum suspension travel.
         Check("straight", straight.Snapshot,
             [-59.99997572763949, 23.000000000001197, -54.20788119549281, 0,
              -3.9889480860481806E-11, 3.4161337645711545E-12, 30.215348204947716, 0, 1, 0,
              0.5000000000933477, 0.5000000000823934, 0.49999999991333166, 0.4999999999023774,
              4, 4, 0, 0.08048516030767028, 0]);
         Check("after crest and bend", corner.Snapshot,
-            [41.18881745038335, 23.023432435999457, 168.89599301052098, 2.348588780276507,
-             -0.0030424301939872217, -0.12959063942536564, 19.56045671901202, 0.5478688616521423,
-             1, 0.2528794069844933, 0.47180136073271356, 0.49140987089029775, 0.49406886486931145,
-             0.4817685284718276, 18, 18, 0, 0.4452064614301925, 4.209172638195008E-14]);
+            [41.14956796125391, 23.02223349839834, 168.93267926362677, 2.347685455877826,
+             -0.002792601137404237, -0.13001579819666909, 19.561165899564358, 0.5481046095323334,
+             1, 0.2518976463004581, 0.47487239533594905, 0.49128007267724894, 0.4977497962640173,
+             0.4864736182866784, 18, 18, 0, 0.4451385924917191, 4.0723065359962715E-14]);
         Require(straight.Snapshot.Tick == 840 && corner.Snapshot.Tick == 2520,
             "default golden simulation tick count changed");
         Require(straight.GameMode == "time-attack" && straight.Snapshot.Race is null && straight.Snapshot.PaceCar is null,
@@ -921,7 +988,7 @@ internal static partial class Program
         var car = snapshot.Player;
         Require(new[]
         {
-            car.X, car.Y, car.Z, car.Yaw, car.Pitch, car.Roll, car.Speed, car.Steer, car.Boost, car.Damage,
+            car.X, car.Y, car.Z, car.Yaw, car.Pitch, car.Roll, car.Speed, car.LateralSlip, car.Steer, car.Boost, car.Damage,
             snapshot.Time, snapshot.LapTime, snapshot.BestLap, snapshot.Progress, snapshot.Countdown,
             snapshot.Impact, snapshot.Alpha
         }.All(double.IsFinite), "non-finite simulation output");
@@ -957,10 +1024,10 @@ internal static partial class Program
                 a.Player.Grounded == b.Player.Grounded && a.Player.Boosting == b.Player.Boosting,
             $"{context}: discrete state mismatch ({a.Tick}/{b.Tick} ticks)");
         double[] left = [a.Player.X, a.Player.Y, a.Player.Z, a.Player.Yaw, a.Player.Pitch, a.Player.Roll,
-            a.Player.Speed, a.Player.Steer, a.Player.Boost, a.Player.Damage, a.Time, a.LapTime, a.BestLap,
+            a.Player.Speed, a.Player.LateralSlip, a.Player.Steer, a.Player.Boost, a.Player.Damage, a.Time, a.LapTime, a.BestLap,
             a.Progress, a.Countdown, a.Impact];
         double[] right = [b.Player.X, b.Player.Y, b.Player.Z, b.Player.Yaw, b.Player.Pitch, b.Player.Roll,
-            b.Player.Speed, b.Player.Steer, b.Player.Boost, b.Player.Damage, b.Time, b.LapTime, b.BestLap,
+            b.Player.Speed, b.Player.LateralSlip, b.Player.Steer, b.Player.Boost, b.Player.Damage, b.Time, b.LapTime, b.BestLap,
             b.Progress, b.Countdown, b.Impact];
         for (var i = 0; i < left.Length; i++)
             Near(left[i], right[i], 1e-9, $"{context}: field {i}");
@@ -983,8 +1050,8 @@ internal static partial class Program
     private static void SameCar(CarSnapshot a, CarSnapshot b, string context)
     {
         Require(a.Grounded == b.Grounded && a.Boosting == b.Boosting, $"{context}: contact/boost state");
-        double[] left = [a.X, a.Y, a.Z, a.Yaw, a.Pitch, a.Roll, a.Speed, a.Steer, a.Boost, a.Damage, .. a.Suspension];
-        double[] right = [b.X, b.Y, b.Z, b.Yaw, b.Pitch, b.Roll, b.Speed, b.Steer, b.Boost, b.Damage, .. b.Suspension];
+        double[] left = [a.X, a.Y, a.Z, a.Yaw, a.Pitch, a.Roll, a.Speed, a.LateralSlip, a.Steer, a.Boost, a.Damage, .. a.Suspension];
+        double[] right = [b.X, b.Y, b.Z, b.Yaw, b.Pitch, b.Roll, b.Speed, b.LateralSlip, b.Steer, b.Boost, b.Damage, .. b.Suspension];
         for (var i = 0; i < left.Length; i++)
             Near(left[i], right[i], 1e-9, $"{context}: car field {i}");
     }

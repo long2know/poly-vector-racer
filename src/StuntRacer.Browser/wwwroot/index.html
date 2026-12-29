@@ -11,7 +11,7 @@
 </head>
 <body data-phase="loading">
   <main id="viewport" aria-label="Poly Vector Racer">
-    <canvas id="game" tabindex="0" aria-label="3D racing game. Arrow keys or WASD drive, Space boosts. Touchscreens have a steering pad and gas pedal. Open Controls for all options."></canvas>
+    <canvas id="game" tabindex="0" aria-label="3D racing game. Arrow keys or WASD drive, Space boosts. Touchscreens have a steering pad and gas pedal. Drag to orbit in chase view. Press 2 to see the front of the car in chase or look aft in cockpit. Press 4 for left, 6 for right, and 5 to center. Open Controls for all options."></canvas>
     <div class="vignette" aria-hidden="true"></div>
     <div id="flight-landmark-labels" class="flight-landmark-labels" hidden></div>
     <header class="topbar">
@@ -201,11 +201,12 @@
       <button id="pause-button" class="pause-button" type="button" aria-label="Pause race">II</button>
     </section>
 
-    <div id="seattle-view-controls" role="group" aria-label="Seattle camera controls" hidden>
-      <button id="seattle-look-left" type="button" data-view="left" aria-label="Look left" aria-keyshortcuts="4" title="Look left (4)">&#8592;</button>
+    <div id="seattle-view-controls" role="group" aria-label="Driving camera controls" hidden>
+      <span id="drive-view-hint">DRAG TO ORBIT</span>
+      <button id="seattle-look-left" type="button" data-view="left" aria-keyshortcuts="4">LEFT</button>
       <button id="seattle-view-reset" type="button" data-view="forward" aria-label="Center view" aria-keyshortcuts="5 8" title="Center view (5 or 8)">CENTER</button>
-      <button id="seattle-look-rear" type="button" data-view="rear" aria-label="Look aft" aria-keyshortcuts="2" title="Look aft (2)">AFT</button>
-      <button id="seattle-look-right" type="button" data-view="right" aria-label="Look right" aria-keyshortcuts="6" title="Look right (6)">&#8594;</button>
+      <button id="seattle-look-rear" type="button" data-view="rear" aria-keyshortcuts="2">FRONT</button>
+      <button id="seattle-look-right" type="button" data-view="right" aria-keyshortcuts="6">RIGHT</button>
     </div>
 
     <div id="flight-view-controls" class="flight-only" role="group" aria-label="Flight views and tools" hidden>
@@ -326,7 +327,7 @@
       <label>VISUAL STYLE<select id="graphics-style" aria-describedby="graphics-style-help graphics-style-status" disabled><option value="polygonal" selected>Polygonal (default)</option><option value="realistic">Realistic</option></select></label>
       <label>GRAPHICS QUALITY<select id="graphics-quality"><option value="high">High fidelity</option><option value="balanced">Balanced / lower GPU load</option></select></label>
     </div>
-    <p id="graphics-style-help">Realistic uses the shared outdoor renderer on Foundry Heights and Meridian City. Other scenes keep their existing Realistic look.</p>
+    <p id="graphics-style-help">Realistic uses the shared outdoor renderer in all driving and flight modes. Switch styles without restarting. Graphics Quality is a separate setting.</p>
     <p id="graphics-style-status" role="status"></p>
     <p class="racing-only non-arcade-yard">Keep all four tyres on the ribbon. Brake before a bend, then get back on the power. Use turbo on the straights and carry speed over the crests.</p>
     <div class="arcade-yard-only activity-brief">
@@ -335,12 +336,15 @@
         before time is up. Use <kbd>W</kbd> to drive and <kbd>A</kbd>/<kbd>D</kbd> to steer, or use the touch pedals or a controller.
         Pause freezes the clock; Garage or Restart gives you a fresh set of cubes.</p>
     </div>
-    <div class="seattle-drive-only activity-brief">
-      <h3>SEATTLE CAMERA</h3>
-      <p>Drag the scene with a mouse or finger to orbit in chase view. Press <kbd>C</kbd> to switch chase or cockpit.
-        In either view, use the glance buttons or the number row or keypad: <kbd>4</kbd> / <kbd>6</kbd> look left or right,
-        <kbd>2</kbd> looks aft, and <kbd>1</kbd> / <kbd>3</kbd> / <kbd>7</kbd> / <kbd>9</kbd> give diagonal views.
-        Press <kbd>5</kbd> or <kbd>8</kbd>, or choose Center, to reset. Looking around does not steer or disengage Autopilot.</p>
+    <div class="racing-only activity-brief">
+      <h3>DRIVING CAMERA</h3>
+      <p>Press <kbd>C</kbd> to switch between chase and cockpit. In chase, drag the scene with a mouse or finger to orbit the car.
+        Use the camera buttons, number row or keypad: <kbd>4</kbd> / <kbd>6</kbd> for left / right,
+        <kbd>2</kbd> to see the front of the car (look aft in cockpit), or <kbd>1</kbd> / <kbd>3</kbd> / <kbd>7</kbd> / <kbd>9</kbd> for diagonals.
+        Press <kbd>5</kbd> or <kbd>8</kbd>, or choose Center, to reset. Looking around does not steer the car or disengage Seattle Autopilot.</p>
+      <h3>DRIFTING / MODERN DRIVING</h3>
+      <p>Turn hard at speed to start a slide. For a brake-assisted drift, keep holding <kbd>W</kbd> and briefly tap <kbd>S</kbd> while steering.
+        Ease the steering or countersteer to catch the drift. <kbd>SPACE</kbd> still boosts.</p>
     </div>
     <div class="control-columns racing-only">
       <div><h3>KEYBOARD</h3><dl><dt>Accelerate / brake</dt><dd><kbd>W / S</kbd> or <kbd>&uarr; / &darr;</kbd></dd><dt>Steer</dt><dd><kbd>A / D</kbd> or <kbd>&larr; / &rarr;</kbd></dd><dt>Turbo</dt><dd><kbd>SPACE</kbd> or <kbd>SHIFT</kbd></dd><dt>Recover / pause</dt><dd><kbd>R</kbd> / <kbd>P</kbd></dd><dt>Camera / sound</dt><dd><kbd>C</kbd> / <kbd>M</kbd></dd><dt>Fullscreen / stats</dt><dd><kbd>F</kbd> / <kbd>F3</kbd></dd></dl></div>

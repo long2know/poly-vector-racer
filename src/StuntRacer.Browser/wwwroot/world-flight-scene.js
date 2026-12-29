@@ -9,6 +9,7 @@ const metal = [.69, .74, .72], glass = [.16, .37, .44], pale = [.9, .88, .75];
 const buildingColours = [[.61, .65, .61], [.53, .59, .62], [.43, .56, .63], [.62, .55, .46], [.52, .60, .61]];
 const bridgeDeckTop = 70.2;
 const landmarkRange = 28000, anchorLimit = 12;
+const renderOrigin = (x, z) => [Math.round(x / 2048) * 2048, 0, Math.round(z / 2048) * 2048];
 
 function ring(mesh, y, radius, depth, colour, sides = 16) {
   const at = (i, h) => [Math.cos(i * Math.PI * 2 / sides) * radius, h, Math.sin(i * Math.PI * 2 / sides) * radius];
@@ -282,19 +283,24 @@ export class WorldScenery {
   }
 
   decorate(frame, x, z, options = {}) {
-    const origin = [Math.round(x / 2048) * 2048, 0, Math.round(z / 2048) * 2048];
+    const origin = options.origin ?? renderOrigin(x, z);
     const balanced = this.graphics.quality === 'balanced', ground = options.view === 'ground';
     const far = options.far ?? (balanced ? 140000 : 238000);
     const now = performance.now();
     const tiles = this.terrain.draw(x, z, far, balanced, now, ground);
     this.updateBuildings(x, z, now, ground);
     if (ground) options.appendGroundActors?.(frame);
-    if (this.cityMesh) frame.draws.push({ mesh: this.cityMesh, shadow: false });
+    const city = this.cityMesh && { mesh: this.cityMesh, shadow: false };
+    if (city) frame.draws.push(city);
+    const rebased = new Map();
     frame.draws = frame.draws.map(draw => {
+      if (draw.local) return draw;
       const model = draw.model ? draw.model.slice() : pose([0, 0, 0]);
       model[12] -= origin[0];
       model[14] -= origin[2];
-      return { ...draw, model };
+      const visible = { ...draw, model };
+      rebased.set(draw, visible);
+      return visible;
     });
     frame.landmarkAnchors = this.appendLandmarks(frame.draws, x, z, origin, Math.min(landmarkRange, far));
     frame.draws.unshift(...tiles.map(({ mesh, offset, shadow }) => ({ mesh, model: pose(sub(offset, origin)), shadow })));
@@ -305,6 +311,21 @@ export class WorldScenery {
     frame.camera.fogDistance = options.fogDistance ?? (ground ? far * .86 : 137000);
     frame.camera.logarithmicDepth = true;
     frame.camera.mapRoads = !ground && this.mapRoads;
+    if (frame.outdoor) {
+      const { vehicle, flight } = frame.outdoor;
+      const rendered = draw => rebased.get(draw) ?? draw;
+      Object.assign(frame.outdoor, { eye: frame.camera.eye, materialOrigin: frame.camera.materialOrigin,
+        terrain: this.terrain });
+      // The adapters replace individual draws, not handles shared by e.g.
+      // all four wheels, ambient aircraft, and other visual instances.
+      if (vehicle) frame.outdoor.vehicle = { ...vehicle, body: rendered(vehicle.body),
+        steering: rendered(vehicle.steering), wheels: vehicle.wheels.map(rendered) };
+      if (flight) {
+        for (const key of ['body', 'canopy', 'gear', 'flame']) if (flight[key]) flight[key] = rendered(flight[key]);
+        flight.traffic = flight.traffic.map(rendered);
+        if (city && this.city && Math.hypot(this.city.x - x, this.city.z - z) < 8500) flight.blocks = [rendered(city)];
+      }
+    }
     this.groundView = ground;
     return frame;
   }
@@ -448,8 +469,9 @@ export class WorldFlightScene extends FlightScene {
   setMapRoads(enabled) { this.scenery.setMapRoads(enabled); }
 
   update(state, dt, mode) {
-    const frame = super.update(state, dt, mode), { aircraft } = state.flight;
-    return this.scenery.decorate(frame, aircraft.x, aircraft.z);
+    const { x, z } = state.flight.aircraft, origin = renderOrigin(x, z);
+    const frame = super.update(state, dt, mode, origin);
+    return this.scenery.decorate(frame, x, z, { origin });
   }
 
   updateBuildings(aircraft, now) { this.scenery.updateBuildings(aircraft.x, aircraft.z, now); }

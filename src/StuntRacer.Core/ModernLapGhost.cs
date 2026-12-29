@@ -123,7 +123,7 @@ internal sealed class ModernLapGhost
 internal readonly record struct GhostPose(
     double X, double Y, double Z, double Yaw, double Pitch, double Roll, double Speed,
     double Steer, double Boost, double Damage, bool Grounded, bool Boosting,
-    double FL, double FR, double RL, double RR)
+    double FL, double FR, double RL, double RR, double LateralSlip)
 {
     public static CarSnapshot Interpolate(in GhostPose a, in GhostPose b, double alpha) => new(
         Lerp(a.X, b.X, alpha), Lerp(a.Y, b.Y, alpha), Lerp(a.Z, b.Z, alpha),
@@ -131,7 +131,8 @@ internal readonly record struct GhostPose(
         Lerp(a.Speed, b.Speed, alpha), Math.Clamp(Lerp(a.Steer, b.Steer, alpha), -1, 1),
         Unit(a.Boost, b.Boost, alpha), Unit(a.Damage, b.Damage, alpha),
         alpha < 0.5 ? a.Grounded : b.Grounded, alpha < 0.5 ? a.Boosting : b.Boosting,
-        [Unit(a.FL, b.FL, alpha), Unit(a.FR, b.FR, alpha), Unit(a.RL, b.RL, alpha), Unit(a.RR, b.RR, alpha)]);
+        [Unit(a.FL, b.FL, alpha), Unit(a.FR, b.FR, alpha), Unit(a.RL, b.RL, alpha), Unit(a.RR, b.RR, alpha)],
+        Lerp(a.LateralSlip, b.LateralSlip, alpha));
 
     private static double Lerp(double a, double b, double t) => a + (b - a) * t;
     private static double Unit(double a, double b, double t) => Math.Clamp(Lerp(a, b, t), 0, 1);

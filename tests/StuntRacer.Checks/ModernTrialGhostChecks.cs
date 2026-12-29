@@ -439,7 +439,8 @@ internal static partial class Program
             Rotate(a.Yaw, b.Yaw), Rotate(a.Pitch, b.Pitch), Rotate(a.Roll, b.Roll),
             Blend(a.Speed, b.Speed), Blend(a.Steer, b.Steer), Blend(a.Boost, b.Boost), Blend(a.Damage, b.Damage),
             alpha < 0.5 ? a.Grounded : b.Grounded, alpha < 0.5 ? a.Boosting : b.Boosting,
-            Enumerable.Range(0, 4).Select(i => Blend(a.Suspension[i], b.Suspension[i])).ToArray());
+            Enumerable.Range(0, 4).Select(i => Blend(a.Suspension[i], b.Suspension[i])).ToArray(),
+            Blend(a.LateralSlip, b.LateralSlip));
 
         double Blend(double x, double y) => x + (y - x) * alpha;
         double Rotate(double x, double y) => x + Math.IEEERemainder(y - x, Math.Tau) * alpha;

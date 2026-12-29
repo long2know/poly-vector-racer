@@ -150,7 +150,8 @@ public sealed class SeattleDrivingSession : IGameSession
 
         _surface.Missing = false;
         _player.Previous = before;
-        _physics.IntegrateVehicle(_player, dt, _auto ? AutoInput() : _input, manualStreetHandling: !_auto);
+        _physics.IntegrateVehicle(_player, dt, _auto ? AutoInput() : _input,
+            _auto ? SteeringProfile.RouteFollower : SteeringProfile.ManualStreet);
         var position = Position;
         var outside = !SeattleDriveArea.Bounds.Contains(position);
         var ground = outside ? null : _surface.At(position.X, position.Z);

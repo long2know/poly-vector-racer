@@ -150,12 +150,20 @@ export class WorldAtlasScene extends FlightScene {
     this.updateLabelPoints(now, changed || newFeatures);
 
     const modelAt = tile => pose([localX(tile.x + tileSpan(tile) / 2) - tileSpan(tile) / 2, 0, tile.z - oz]);
-    const draws = [];
+    const draws = [], blocks = [];
     let renderedRoadMeshes = 0, renderedFeatures = 0, buildings = 0, trees = 0, sceneryMeshes = 0;
     const appendOverlay = (record, model) => {
       const overlay = this.overlays.get(record);
       if (!overlay?.meshes.length) return;
-      for (const mesh of overlay.meshes) draws.push({ mesh, model, shadow: false });
+      const detail = this.sceneryVisible && overlay.buildings &&
+        distanceToBounds(record.bounds, x, z) < (balanced ? 3300 : 5500);
+      for (let i = 0; i < overlay.meshes.length; i++) {
+        const mesh = overlay.meshes[i];
+        const draw = { mesh, model, shadow: false };
+        draws.push(draw);
+        // The final line page can also contain the beginning of a building.
+        if (detail && i >= overlay.roadMeshes - 1) blocks.push(draw);
+      }
       renderedFeatures += overlay.meshes.length;
       renderedRoadMeshes += overlay.roadMeshes;
       buildings += overlay.buildings;
@@ -186,6 +194,9 @@ export class WorldAtlasScene extends FlightScene {
     frame.camera.fogDistance = balanced ? 95000 : 137000;
     frame.camera.materialOrigin = this.origin;
     frame.camera.mapRoads = this.mapRoads;
+    frame.outdoor.player = aircraft;
+    frame.outdoor.materialOrigin = this.origin;
+    frame.outdoor.flight.blocks = blocks;
     this.flushRetired(budget);
     const milliseconds = Math.max(0, performance.now() - now - transportMilliseconds);
     this.renderWork = {

@@ -1,7 +1,54 @@
 import { RacerOutdoorMeshes } from './racer-outdoor-meshes.js';
+import { joinHorizon } from './racer-outdoor-surfaces.js';
 
 function setReflected(target, [x, y, z]) {
   target.set(x, y, -z);
+}
+
+// Outdoor's custom tire effects and traffic glass do not include the depth
+// hooks that Three supplies in its standard materials. Keep their own shaders.
+function depthShader(source, stage) {
+  const chunk = `#include <logdepthbuf_${stage}>`;
+  if (source.includes(chunk)) return source;
+  const common = stage === 'vertex' && !source.includes('#include <common>') ? '#include <common>\n' : '';
+  return `${common}#include <logdepthbuf_pars_${stage}>
+    ${source.replace(/\bvoid\s+main\s*\(/, 'void racerMain(')}
+    void main() {
+      racerMain();
+      ${chunk}
+    }`;
+}
+
+// createWebGL does not expose Three's constructor-only log depth switch.
+// Apply the bundled chunks to live geometry, not the far-plane sky. Mirrors
+// and reflection probes each need the factor for their own camera.
+function depthAdapter(world, root) {
+  const modes = new WeakMap(), scale = { value: 0 };
+  world.onBeforeRender = (_, __, camera) => { scale.value = 2 / Math.log2(camera.far + 1); };
+  function apply(material, log) {
+    if (!material?.depthTest || (modes.get(material) ?? false) === log) return;
+    if (!modes.has(material)) {
+      const compile = material.onBeforeCompile, key = material.customProgramCacheKey();
+      material.customProgramCacheKey = () => key;
+      material.onBeforeCompile = function(shader, renderer) {
+        compile.call(this, shader, renderer);
+        if (this.isShaderMaterial) {
+          shader.vertexShader = depthShader(shader.vertexShader, 'vertex');
+          shader.fragmentShader = depthShader(shader.fragmentShader, 'fragment');
+        }
+        shader.uniforms.logDepthBufFC = scale;
+      };
+      material.defines = { ...material.defines };
+    }
+    if (log) material.defines.USE_LOGARITHMIC_DEPTH_BUFFER = 1;
+    else delete material.defines.USE_LOGARITHMIC_DEPTH_BUFFER;
+    material.needsUpdate = true;
+    modes.set(material, log);
+  }
+  return log => root.traverseVisible(({ material }) => {
+    if (Array.isArray(material)) for (const part of material) apply(part, log);
+    else if (material) apply(material, log);
+  });
 }
 
 export class RacerOutdoorRenderer {
@@ -38,10 +85,16 @@ export class RacerOutdoorRenderer {
     this.studio = studio;
     this.world.add(studio.root);
     this.lighting = GE.createOutdoorLighting(this.world, this.renderer, { high, assets: this.assets });
+    if (sceneKind === 'drive') {
+      this.fill = this.world.children.find(light => light.isHemisphereLight);
+      this.dayGround = this.fill?.groundColor.clone();
+      this.loopBounce = new GE.Color(2.15, 2.4, 2.75);
+    }
+    if (sceneKind === 'flight' || sceneKind === 'drive') this.horizon = joinHorizon(this.world);
     this.meshes = new RacerOutdoorMeshes(GE, studio.root, sourceFor, this.renderer, this.lighting, high, this.assets);
-    const options = { studio, root: studio.root, high, lighting: this.lighting, assets: this.assets };
+    const options = { studio, root: studio.root, high, lighting: this.lighting, assets: this.assets, sourceFor };
     this.city = createCityOutdoor?.(GE, options);
-    this.vehicle = createVehicles(GE, options);
+    this.vehicle = createVehicles?.(GE, options);
     this.environment = createDetail(GE, options);
   }
 
@@ -102,16 +155,30 @@ export class RacerOutdoorRenderer {
     eye.updateProjectionMatrix();
     eye.updateMatrixWorld();
     const time = outdoorFrame?.seconds ?? seconds;
-    this.lighting.update(eye, this.target, Math.min(camera.fogDistance ?? 920, 1250), time);
-    this.vehicle.update(outdoorFrame, eye);
+    this.fogDistance = camera.fogDistance ?? 920;
+    this.lighting.update(eye, this.target, this.fogDistance, time);
+    // Adapt Outdoor's existing lower hemisphere as the deck turns away
+    // from the sun. Keep daylight, its shadow direction and the sky fixed.
+    if (this.fill) {
+      const up = outdoorFrame?.track?.isSpatial ? (outdoorFrame.vehicle?.body?.model?.[5] ?? 1) : 1;
+      const tilt = Math.min(1, Math.max(0, (.5 - up) / 1.5));
+      this.fill.groundColor.copy(this.dayGround).lerp(this.loopBounce, tilt * tilt * (3 - 2 * tilt));
+    }
+    this.horizon?.();
+    this.vehicle?.update(outdoorFrame, eye);
     this.city?.update(outdoorFrame, eye, this.vehicle?.rearViews?.());
     this.environment.update(outdoorFrame, eye);
     this.vehicleReplacedDraws = this.environmentReplacedDraws = 0;
     const vehicle = outdoorFrame?.vehicle;
-    if (this.meshes.update(draws, this, outdoorFrame) || this.time !== time ||
+    if (this.meshes.update(draws, this, outdoorFrame, camera, time) || this.time !== time ||
         this.vehicleStyle !== vehicle?.style || this.mode !== vehicle?.mode) {
       this.renderer.shadowMap.needsUpdate = true;
     }
+    this.logarithmicDepth = Boolean(camera.logarithmicDepth);
+    if (this.logarithmicDepth) this.setDepth ??= depthAdapter(this.world, this.studio.root);
+    this.setDepth?.(this.logarithmicDepth);
+    this.allowSkyOnly = this.sceneKind === 'flight' && outdoorFrame?.flight &&
+      (outdoorFrame.flight.mode === 'cockpit' || Boolean(outdoorFrame.world?.atlas));
     this.time = time;
     this.vehicleStyle = vehicle?.style;
     this.mode = vehicle?.mode;
@@ -144,7 +211,11 @@ export class RacerOutdoorRenderer {
   draw(requireRacerMeshes = false) {
     this.meshes.drawCalls = 0;
     this.renderer.render(this.world, this.eye);
-    if (this.renderer.info.render.calls === 0 || requireRacerMeshes && this.meshes.drawCalls === 0) {
+    // A flight view can legitimately contain just Outdoor sky while Atlas
+    // streams its first tiles, or when looking away from the cockpit.
+    const { calls, triangles } = this.renderer.info.render;
+    const drewDetail = calls > 1 && (this.vehicleReplacedDraws || this.environmentReplacedDraws);
+    if (!calls || !triangles || requireRacerMeshes && !this.meshes.drawCalls && !drewDetail && !this.allowSkyOnly) {
       throw new Error('The shared outdoor renderer could not draw the Racer scene.');
     }
   }
@@ -171,13 +242,14 @@ export class RacerOutdoorRenderer {
     return {
       engineDrawCalls: calls, engineMeshDrawCalls: this.meshes.drawCalls, engineTriangles: triangles,
       engineCamera: { eye: eye.position.toArray(), target: this.target.toArray(), up: eye.up.toArray(),
-        fov: eye.fov, near: eye.near, far: eye.far, aspect: eye.aspect },
-      outdoor: this.vehicleStyle ? {
+        fov: eye.fov, near: eye.near, far: eye.far, aspect: eye.aspect, fogDistance: this.fogDistance,
+        logarithmicDepth: this.logarithmicDepth, mapRoads: this.meshes.mapRoads },
+      outdoor: {
         active: true, seconds: this.time, ...this.city?.diagnostics(),
-        vehicle: { style: this.vehicleStyle, mode: this.mode, ...this.vehicle.diagnostics?.() },
+        vehicle: this.vehicle ? { style: this.vehicleStyle, mode: this.mode, ...this.vehicle.diagnostics?.() } : null,
         environment: { kind: this.sceneKind, ...this.environment.diagnostics?.() },
         vehicleReplacedDraws: this.vehicleReplacedDraws, environmentReplacedDraws: this.environmentReplacedDraws,
-      } : null,
+      },
     };
   }
 

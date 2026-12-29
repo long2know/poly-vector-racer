@@ -19,6 +19,7 @@ const stuntCoursesFocus = focus === 'stunt-courses';
 const flightTurnsFocus = focus === 'flight-turns';
 const atlasPilotFocus = focus === 'atlas-autopilot';
 const graphicsStyleFocus = focus === 'graphics-style';
+const presentationFocus = graphicsStyleFocus || focus === 'driving-camera';
 const artifactRoot = resolve('artifacts/browser');
 await mkdir(artifactRoot, { recursive: true });
 const output = await mkdtemp(resolve(artifactRoot, 'run-'));
@@ -1130,6 +1131,66 @@ async function verifyOriginalWorldScene() {
   await screenshot('42-original-suspension-bridge-tour.png');
 }
 
+async function verifyDrivingCamera() {
+  const camera = 'stuntRacer.diagnostics().driveCamera', state = 'stuntRacer.observe()';
+  const held = 'document.getElementById("game").classList.contains("orbiting")';
+  const view = (mode, name) => waitFor(`${camera}?.mode === '${mode}' && ${camera}.view === '${name}' && ${camera}`);
+  await chooseExperienceMode('free-roam');
+  await click('start-button');
+  await driveUntil(`${state}.phase === 'racing'`, 15000);
+  const { player } = await observe();
+  const ahead = (point, origin) => (point[0] - origin[0]) * Math.sin(player.yaw) + (point[2] - origin[2]) * Math.cos(player.yaw);
+  const mouse = (type, x, y, button, buttons) => cdp.call('Input.dispatchMouseEvent',
+    { type, x, y, button, buttons, pointerType: 'mouse', clickCount: button === 'left' ? 1 : 0 });
+  await mouse('mouseMoved', 620, 400, 'none', 0);
+  await evaluate(`document.getElementById('game').addEventListener('pointermove', event =>
+    event.currentTarget.releasePointerCapture(event.pointerId), { once: true })`);
+  await mouse('mousePressed', 620, 400, 'left', 1);
+  await mouse('mouseMoved', 670, 400, 'none', 1);
+  const first = await view('chase', 'orbit');
+  await mouse('mouseMoved', 790, 340, 'none', 1);
+  await waitFor(`${held} && ${camera}.eye[1] > ${first.eye[1] + 1}`);
+  await mouse('mouseReleased', 790, 340, 'left', 0);
+  await waitFor(`!${held} && ${camera}.view === 'orbit'`);
+  await tap('Digit2');
+  const front = await view('chase', 'rear');
+  assert.ok(ahead(front.eye, [player.x, player.y, player.z]) > 5, '2 puts the lens in front of the car');
+  await tap('KeyC');
+  const cockpit = await view('cockpit', 'forward');
+  await setFlightPhone(true);
+  const buttons = await verifyTouchTargets(['seattle-look-left', 'seattle-view-reset', 'seattle-look-rear', 'seattle-look-right']);
+  await touchTap('seattle-look-rear');
+  const aft = await view('cockpit', 'rear');
+  assert.ok(ahead(aft.target, aft.eye) < -10 && Math.hypot(...aft.eye.map((v, i) => v - cockpit.eye[i])) < .1);
+  await touchTap('seattle-view-reset');
+  await view('cockpit', 'forward');
+  await touchTap('camera-button');
+  const chase = await view('chase', 'forward');
+  const gas = await evaluate(`(() => { const r = document.querySelector('[data-control="throttle"]').getBoundingClientRect();
+    return { id: 11, x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  const touch = (type, ...touchPoints) => cdp.call('Input.dispatchTouchEvent', { type, touchPoints });
+  const start = { id: 12, x: 120, y: 390 }, end = { ...start, x: 245, y: 320 };
+  await touch('touchStart', gas, start);
+  await touch('touchMove', gas, end);
+  const orbit = await view('chase', 'orbit');
+  assert.ok(orbit.eye[1] > chase.eye[1] + 1, 'a second finger orbits the live camera above the car');
+  await waitFor(`${held} && ${state}.player.speed > 1 && Math.abs(${state}.player.steer) < .01`);
+  await touch('touchCancel');
+  await view('chase', 'forward');
+  assert.equal(await evaluate(held), false, 'cancel clears the drag and restores chase');
+  await touch('touchStart', start);
+  await touch('touchMove', end);
+  await view('chase', 'orbit');
+  await tap('KeyP');
+  await touch('touchEnd');
+  await waitFor(`${state}.phase === 'paused' && !${held} && document.getElementById('seattle-view-controls').hidden`);
+  await view('chase', 'forward');
+  await setFlightPhone(false);
+  await chooseExperienceMode('flight');
+  assert.equal(await evaluate(camera), null, 'no stale driving view after changing modes');
+  return { front, cockpit, aft, chase, orbit, buttons };
+}
+
 async function verifyDrivingExperiences() {
   const chooseMode = chooseExperienceMode;
   evidence.experiences = {};
@@ -1316,7 +1377,8 @@ try {
   if (graphicsStyleFocus) evidence.graphicsStyle = await verifyGraphicsStyle({
     evaluate, observe, waitFor, click, touchTap, select, tap, key, driveUntil, setPhone: setFlightPhone, screenshot,
   });
-  if (!graphicsStyleFocus && !seattleFocus && !geographicSpeedFocus && !arcadeFocus && !stuntCoursesFocus && !flightTurnsFocus && !atlasPilotFocus && !['flight', 'original-flight', 'experiences', 'stunts', 'hard-driving', 'world-tour', 'geographic-flight',
+  if (focus === 'driving-camera') evidence.drivingCamera = await verifyDrivingCamera();
+  if (!presentationFocus && !seattleFocus && !geographicSpeedFocus && !arcadeFocus && !stuntCoursesFocus && !flightTurnsFocus && !atlasPilotFocus && !['flight', 'original-flight', 'experiences', 'stunts', 'hard-driving', 'world-tour', 'geographic-flight',
     'world-flight-settings', 'flight-training'].includes(focus)) {
   await tap('F3');
   await waitFor('!document.querySelector("#stats").hidden && /FPS.*GPU-completed/.test(document.querySelector("#stats").textContent)');
@@ -1745,10 +1807,10 @@ try {
     await waitFor('stuntRacer.diagnostics().ready && stuntRacer.diagnostics().compatibility.trackData === "authored"');
   }
   }
-  if (!graphicsStyleFocus && !seattleFocus && !geographicSpeedFocus && !arcadeFocus && !stuntCoursesFocus && !flightTurnsFocus && !atlasPilotFocus && !['flight', 'original-flight', 'geographic-flight', 'world-flight-settings', 'flight-training'].includes(focus)) await verifyDrivingExperiences();
-  if (!graphicsStyleFocus && !seattleFocus && !geographicSpeedFocus && !arcadeFocus && !stuntCoursesFocus && !flightTurnsFocus && !atlasPilotFocus && !['original-flight', 'experiences', 'stunts', 'hard-driving', 'world-tour', 'geographic-flight',
+  if (!presentationFocus && !seattleFocus && !geographicSpeedFocus && !arcadeFocus && !stuntCoursesFocus && !flightTurnsFocus && !atlasPilotFocus && !['flight', 'original-flight', 'geographic-flight', 'world-flight-settings', 'flight-training'].includes(focus)) await verifyDrivingExperiences();
+  if (!presentationFocus && !seattleFocus && !geographicSpeedFocus && !arcadeFocus && !stuntCoursesFocus && !flightTurnsFocus && !atlasPilotFocus && !['original-flight', 'experiences', 'stunts', 'hard-driving', 'world-tour', 'geographic-flight',
     'world-flight-settings', 'flight-training'].includes(focus)) await verifyFlight();
-  if (!graphicsStyleFocus && !seattleFocus && !geographicSpeedFocus && !arcadeFocus && !stuntCoursesFocus && !flightTurnsFocus && !atlasPilotFocus && !['experiences', 'stunts', 'hard-driving', 'world-tour', 'geographic-flight', 'world-flight-settings',
+  if (!presentationFocus && !seattleFocus && !geographicSpeedFocus && !arcadeFocus && !stuntCoursesFocus && !flightTurnsFocus && !atlasPilotFocus && !['experiences', 'stunts', 'hard-driving', 'world-tour', 'geographic-flight', 'world-flight-settings',
     'flight-training'].includes(focus)) await verifyOriginalFlight();
   if (!focus || focus === 'geographic-flight') await verifyGeographicFlight();
   if (!focus || focus === 'flight-training') await verifyFlightTraining();

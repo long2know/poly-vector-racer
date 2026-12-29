@@ -9,9 +9,12 @@ public readonly record struct TrackSurfaceVertex(double X, double Y, double Z);
 
 public readonly record struct TrackSurfaceEdge(TrackSurfaceVertex Left, TrackSurfaceVertex Right);
 
+// Speed and LateralSlip are Modern velocity components in m/s along chassis forward
+// and right. A right turn with outward slip therefore has negative LateralSlip.
 public sealed record CarSnapshot(
     double X, double Y, double Z, double Yaw, double Pitch, double Roll, double Speed,
-    double Steer, double Boost, double Damage, bool Grounded, bool Boosting, double[] Suspension);
+    double Steer, double Boost, double Damage, bool Grounded, bool Boosting, double[] Suspension,
+    double LateralSlip = 0);
 
 public sealed record RaceSnapshot(
     string Mode, int Position, int Participants, int RivalLap, bool? PlayerWon,
