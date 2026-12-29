@@ -231,7 +231,9 @@ function landmark({ core: b, m, atlas, facing }, item) {
       for (let j = 1; j < 6; j++) b.box(f, span * (j / 6 - .5), h / 2, .14, .44, h, .487, cream);
     }
   }
-  b.box(p, 0, h, 0, w + .919, .603, d + .919, bridge ? primary : cream);
+  // A pier's given height ends just under the sloping apron. Its coping
+  // must finish there too, not emerge through the asphalt as a speed bump.
+  b.box(p, 0, style === 'bridge-pier' ? h - .302 : h, 0, w + .919, .603, d + .919, bridge ? primary : cream);
   if (clock || style === 'pavilion') {
     for (let i = 0; i < 4; i++) {
       const s = 1.23 - i * .21;

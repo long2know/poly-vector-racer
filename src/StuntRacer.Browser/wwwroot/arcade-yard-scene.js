@@ -161,6 +161,7 @@ export class ArcadeYardScene extends RaceScene {
 
   update(state, dt, mode, compatibility) {
     const frame = super.update(state, dt, mode, compatibility);
+    frame.outdoor.yard = this.world;
     frame.camera.far = 260;
     frame.camera.fogDistance = 240;
     const activity = state.arcade, finished = activity && state.phase === 'finished';

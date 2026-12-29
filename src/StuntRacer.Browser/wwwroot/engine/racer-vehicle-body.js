@@ -16,6 +16,8 @@ export const vehicles = {
 const white = 0xffffff, black = 0x0b1015, slate = 0x252c33, chrome = 0xc1c9ca;
 const axles = [-1.22, 1.30], arch = .447, rise = .597, sill = -.785;
 export const tyreRadius = .377;
+export const treadRadius = .378, treadHalfWidth = .092;
+export const archTravel = 1 + sill + rise - tyreRadius - treadRadius - .005;
 const bulge = (x, width) => Math.exp(-((x / width) ** 2));
 
 function coachwork(style, spec) {
@@ -433,11 +435,11 @@ export function buildWheel(GE, finishes) {
     }, { loop: true, flip: true });
   }
   turn('trim', 0x242526, [[.108, .242], [.129, .269], [.134, .31], [.127, .351], [.112, .37],
-    [.092, tyreRadius], [-.092, tyreRadius], [-.112, .37], [-.13, .34], [-.127, .27], [-.11, .245], [-.11, 0]]);
-  for (const x of [-.068, -.022, .022, .068]) turn('trim', black, [[x + .005, .378], [x - .005, .378]]);
+    [treadHalfWidth, tyreRadius], [-treadHalfWidth, tyreRadius], [-.112, .37], [-.13, .34], [-.127, .27], [-.11, .245], [-.11, 0]]);
+  for (const x of [-.068, -.022, .022, .068]) turn('trim', black, [[x + .005, treadRadius], [x - .005, treadRadius]]);
   for (let i = 0; i < 44; i++) for (const s of sides)
     b.sheet('trim', 0x0c0d0f, 1, 2, (u, v) => at(tau * (i + .4 * u + .091 * v) / 44,
-      .378 - .006 * u ** 4, s * (.026 + .082 * u)));
+      treadRadius - .006 * u ** 4, s * (.026 + .082 * u)));
   for (const r of [.302, .331]) turn('trim', 0x38393a, [[.131, r - .005], [.135, r], [.131, r + .004]]);
   turn('metal', 0x343c46, [[.129, .268], [.093, .265], [.031, .236], [.022, .005]]);
   turn('metal', chrome, [[.109, .286], [.136, .28], [.138, .267], [.122, .26]]);

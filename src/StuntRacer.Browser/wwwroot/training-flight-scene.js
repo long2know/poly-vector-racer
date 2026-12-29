@@ -52,11 +52,13 @@ export class DuelFlightScene extends FlightScene {
     const { rival, inRange, nextPass, cooldownSeconds, success } = state.flight.duel;
     const { position, heading } = rival;
     const lit = success == null && inRange && nextPass && cooldownSeconds === 0;
-    frame.draws.push({
+    const draw = {
       mesh: this.gliders[Number(lit)],
       model: pose([position.x, position.y, position.z], heading),
       shadow: false
-    });
+    };
+    frame.draws.push(draw);
+    frame.outdoor.flight.targets = [{ kind: 'glider', draw, lit }];
     return frame;
   }
 
@@ -83,13 +85,17 @@ export class TrainingFlightScene extends FlightScene {
 
   update(state, dt, mode) {
     const frame = super.update(state, dt, mode);
+    const targets = [];
     for (const { kind, position, tagged } of state.flight.training.props) {
-      frame.draws.push({
+      const draw = {
         mesh: this.practiceMeshes[kind][Number(tagged)],
         model: pose([position.x, position.y, position.z], kind === 'drone' ? state.flight.time * .5 : 0),
         shadow: false
-      });
+      };
+      frame.draws.push(draw);
+      targets.push({ kind, draw, lit: tagged });
     }
+    frame.outdoor.flight.targets = targets;
     return frame;
   }
 

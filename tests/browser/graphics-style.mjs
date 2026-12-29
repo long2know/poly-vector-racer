@@ -28,27 +28,28 @@ export async function verifyGraphicsStyle({ evaluate, observe, waitFor, click, t
     await activate('close-help');
     await waitFor(`!${dialog}.open && document.activeElement?.id === "game"`);
   };
-  const expectStyle = async (visualStyle, quality, renderBackend) => {
+  const expectStyle = async (visualStyle, quality) => {
     await waitFor(`${diag}.visualStyle === ${JSON.stringify(visualStyle)} && ${selector}.value === ${JSON.stringify(visualStyle)}
       && !${selector}.hasAttribute("aria-busy") && !${selector}.disabled`);
     const actual = await evaluate(`(() => {
-      const { ready, failed, visualStyle, quality, renderBackend, engineRevision } = ${diag};
-      return {ready, failed, visualStyle, quality, renderBackend, engineRevision, selection: ${selector}.value,
+      const { ready, failed, visualStyle, quality, renderBackend, engineRevision, selectedTrack } = ${diag};
+      return {ready, failed, visualStyle, quality, renderBackend, engineRevision, selectedTrack, selection: ${selector}.value,
         qualitySelection: document.getElementById("graphics-quality").value};
     })()`);
-    const { renderBackend: backend, engineRevision, ...selectors } = actual;
+    const { renderBackend: backend, engineRevision, selectedTrack, ...selectors } = actual;
     assert.deepEqual(selectors, { ready: true, failed: false, visualStyle, quality,
       selection: visualStyle, qualitySelection: quality }, 'the selectors must match applied renderer settings');
-    if (renderBackend) assert.equal(backend, renderBackend, 'the label must identify the actual active renderer');
+    assert.equal(backend, visualStyle === 'realistic' ? 'game-engine' : 'polygonal',
+      `${selectedTrack}: the label must identify the actual active renderer`);
     if (backend === 'game-engine') {
       assert.match(engineRevision, /^[a-f0-9]{40}$/i, 'the imported engine reports its immutable source revision');
       if (process.env.STUNT_ENGINE_REVISION) assert.equal(engineRevision, process.env.STUNT_ENGINE_REVISION);
     } else assert.equal(engineRevision, null, 'inactive engine revisions cannot be presented as active');
     return actual;
   };
-  const chooseStyle = async (style, backend = style === 'polygonal' ? 'polygonal' : undefined) => {
+  const chooseStyle = async style => {
     await select('graphics-style', style);
-    await expectStyle(style, 'balanced', backend);
+    return expectStyle(style, 'balanced');
   };
   function expectDetail(outdoor, kind) {
     assert.ok(outdoor?.vehicle.active && outdoor.environment.active, `missing active ${kind} detail`);
@@ -62,6 +63,7 @@ export async function verifyGraphicsStyle({ evaluate, observe, waitFor, click, t
     await select(id, value);
     await waitFor(`${diag}.ready && ${diag}.selectedTrack === ${JSON.stringify(track)} && ${state}.phase === "ready"`, 60000);
     await expectStyle('realistic', 'balanced');
+    await checkSharedFrames(track);
     if (await evaluate(`${dialog}.open`)) await closeSettings();
   };
 
@@ -76,7 +78,8 @@ export async function verifyGraphicsStyle({ evaluate, observe, waitFor, click, t
         probe.count++;
         probe.simulationSeconds = simulationSeconds;
         probe.outdoorSeconds = outdoor?.seconds;
-        probe.camera = { eye:[...camera.eye], target:[...camera.target], up:[...camera.up], fov:camera.fov };
+        probe.camera = { eye:[...camera.eye], target:[...camera.target], up:[...camera.up], fov:camera.fov,
+          far:camera.far ?? 2100 };
       }
       return submitted;
     };
@@ -114,6 +117,24 @@ export async function verifyGraphicsStyle({ evaluate, observe, waitFor, click, t
     }
     return errors;
   })()`);
+  const checkSharedFrames = async track => {
+    const frame = await sampleFrame(), next = await sampleFrame();
+    const flight = frame.outdoor?.environment.kind === 'flight';
+    assert.ok(frame.engineDrawCalls > 0 && frame.engineTriangles > 0 &&
+      (flight ? frame.outdoor.environmentReplacedDraws > 0 : frame.engineMeshDrawCalls > 0),
+      `${track}: Outdoor must draw actual Racer meshes`);
+    assert.ok(next.engineRenderCalls > frame.engineRenderCalls && next.pendingFrames <= 2,
+      `${track}: subsequent frames must reach Outdoor`);
+    assert.equal(next.engineRenderCalls - frame.engineRenderCalls, next.submittedFrames - frame.submittedFrames,
+      `${track}: every submission must use the shared renderer`);
+    for (const key of ['eye', 'target', 'up']) {
+      const [x, y, z] = frame.camera[key];
+      assert.deepEqual(frame.engineCamera[key], [x, y, -z || 0], `${track}: reflect the live ${key}`);
+    }
+    assert.equal(frame.engineCamera.far, frame.camera.far, `${track}: preserve the active camera's far plane`);
+    assert.deepEqual(await glErrors(), [], `${track}: switching to Outdoor left WebGL errors`);
+    return frame;
+  };
   const controls = () => evaluate(`(() => {
     const { camera, quality, controller, vehicleStyle, selectedTrack } = ${diag};
     const selections = Object.fromEntries(["controller-layout","vehicle-style","transmission-mode",
@@ -121,7 +142,7 @@ export async function verifyGraphicsStyle({ evaluate, observe, waitFor, click, t
     return { camera, quality, controller, vehicleStyle, selectedTrack, selections };
   })()`);
 
-  await expectStyle('polygonal', 'high', 'polygonal');
+  await expectStyle('polygonal', 'high');
   await openSettings();
   await tap('Tab');
   assert.equal(await evaluate('document.activeElement?.id'), 'graphics-style', 'Visual Style is keyboard reachable');
@@ -129,7 +150,7 @@ export async function verifyGraphicsStyle({ evaluate, observe, waitFor, click, t
   await select('graphics-quality', 'balanced');
   await select('controller-layout', 'joystick');
   await select('vehicle-style', 'ev6');
-  await expectStyle('polygonal', 'balanced', 'polygonal');
+  await expectStyle('polygonal', 'balanced');
   await closeSettings();
 
   await click('start-button');
@@ -167,7 +188,7 @@ export async function verifyGraphicsStyle({ evaluate, observe, waitFor, click, t
       await waitFor(`${styleStatus}.checkVisibility() && /Realistic.*Using Polygonal/i.test(${styleStatus}.textContent)`);
       assert.equal(await evaluate('__styleProbe.fault'), true, 'a real engine shader warmup was attempted and rejected');
     } finally { await evaluate('delete document.getElementById("game").getContext("webgl2").shaderSource'); }
-    await expectStyle('polygonal', 'balanced', 'polygonal');
+    await expectStyle('polygonal', 'balanced');
     assert.deepEqual(await observe(), paused, 'a warmup failure must not alter the paused WASM snapshot');
     const fallback = await sampleFrame();
     assert.deepEqual(fallback.pixels, before.pixels, 'a failed warmup must leave the actual Polygonal back buffer intact');
@@ -176,36 +197,28 @@ export async function verifyGraphicsStyle({ evaluate, observe, waitFor, click, t
     await select('graphics-quality', 'high');
     await evaluate(`${selector}.focus()`);
     await tap('End');
-    await expectStyle('realistic', 'high', 'game-engine');
+    await expectStyle('realistic', 'high');
     assert.equal(await evaluate(`${styleStatus}.textContent`), '', 'a successful retry clears the optional-style error');
     const high = await sampleFrame();
     assert.equal(high.outdoor.vehicle.style, 'ev6');
     assert.equal(high.outdoor.vehicle.mode, 'cockpit');
     // Reallocate the live mirrors and re-upload the instrument texture before yielding the context.
     await select('graphics-quality', 'balanced');
-    await expectStyle('realistic', 'balanced', 'game-engine');
+    await expectStyle('realistic', 'balanced');
     await evaluate('new Promise(resolve => setTimeout(resolve, 200))');
-    const realistic = await sampleFrame(), realisticNext = await sampleFrame();
-    assert.ok(realisticNext.engineRenderCalls > realistic.engineRenderCalls && realistic.engineDrawCalls > 0 &&
-      realistic.engineMeshDrawCalls > 0 && realistic.engineTriangles > 0, 'new frames must invoke the engine and draw Racer meshes');
+    const realistic = await checkSharedFrames(initial.selectedTrack);
     expectDetail(realistic.outdoor, 'foundry');
     assert.equal(realistic.outdoor.vehicle.style, 'ev6');
     assert.equal(realistic.outdoor.vehicle.mode, 'cockpit');
     assert.ok(realistic.outdoor.environment.dressedSegments > 0);
     assert.equal(realistic.simulationSeconds, paused.tick * initial.compatibility.simulationStepSeconds);
     assert.deepEqual(realistic.camera, before.camera);
-    assert.equal(realistic.engineCamera.eye.length, 3);
-    const reflect = ([x, y, z]) => [x, y, -z];
-    for (const key of ['eye', 'target', 'up']) {
-      assert.ok(realistic.engineCamera[key].every((value, i) => Math.abs(value - reflect(before.camera[key])[i]) < 1e-6),
-        `native renderer must use the reflected live ${key}, not a demo camera`);
-    }
     assert.ok(Math.abs(realistic.engineCamera.fov - before.camera.fov * 180 / Math.PI) < 1e-6);
     assert.deepEqual(await observe(), paused, 'Realistic preserves the exact paused C# driving snapshot');
     assert.deepEqual(await controls(), settingsBefore, 'Realistic preserves camera, quality, controls and the current track');
 
     await tap('Home');
-    await expectStyle('polygonal', 'balanced', 'polygonal');
+    await expectStyle('polygonal', 'balanced');
     const restored = await sampleFrame();
     assert.equal(restored.outdoor, null, 'Polygonal must not report stale Outdoor detail');
     const nativeErrors = await glErrors();
@@ -221,8 +234,7 @@ export async function verifyGraphicsStyle({ evaluate, observe, waitFor, click, t
     assert.ok(restored.completedFrames > before.completedFrames && restored.pendingFrames <= 2);
     styleDelta = changedPixels(before.pixels, realistic.pixels);
     assert.ok(styleDelta > 0.01, `the engine must render changed pixels at the same pose and quality: ${styleDelta}`);
-    await chooseStyle('realistic', 'game-engine');
-    engine = await expectStyle('realistic', 'balanced', 'game-engine');
+    engine = await chooseStyle('realistic');
     const reactivated = await sampleFrame();
     assert.ok(reactivated.engineRenderCalls > restored.engineRenderCalls, 'the second activation must render a cockpit frame');
     assert.deepEqual({ unpack: restored.unpack, nativeErrors, reactivationErrors: await glErrors() },
@@ -234,6 +246,10 @@ export async function verifyGraphicsStyle({ evaluate, observe, waitFor, click, t
   await driveUntil(`${state}.phase === "racing" && ${state}.tick > ${paused.tick}`, 8000);
 
   await replaceScene('session-track', 'included:ridgeline', 'included:ridgeline');
+  await replaceScene('session-track', 'stunt:hard-highline', 'stunt:hard-highline');
+  await replaceScene('session-mode', 'arcade-yard', 'experience:arcade-yard');
+  await replaceScene('session-mode', 'flight-training', 'flight:training');
+  await replaceScene('session-mode', 'flight-duel', 'flight:duel');
   await replaceScene('session-mode', 'flight', 'flight:interceptor-bay');
   await click('air-start-button');
   await driveUntil(`${state}.phase === "racing" && ${state}.flight.aircraft.y > 250`, 8000);
@@ -245,6 +261,7 @@ export async function verifyGraphicsStyle({ evaluate, observe, waitFor, click, t
   assert.equal(await evaluate(`${diag}.flightCamera?.view`), 'left', 'Controls preserves the selected flight view');
   await chooseStyle('polygonal');
   await chooseStyle('realistic');
+  await checkSharedFrames('paused flight');
   assert.deepEqual(await observe(), pausedFlight, 'flight pose, fuel and time stay frozen across the switch');
   assert.equal(await evaluate(`${diag}.flightCamera?.view`), 'left');
   await closeSettings();
@@ -269,6 +286,7 @@ export async function verifyGraphicsStyle({ evaluate, observe, waitFor, click, t
     assert.equal(frozen.drive.autopilot, true);
     await chooseStyle('polygonal');
     await chooseStyle('realistic');
+    await checkSharedFrames('paused Seattle');
     const after = await observe();
     const gps = ({ autopilot, destinationId, planRevision, remaining, waypoint }) =>
       ({ autopilot, destinationId, planRevision, remaining, waypoint });
@@ -277,11 +295,12 @@ export async function verifyGraphicsStyle({ evaluate, observe, waitFor, click, t
     assert.deepEqual([after.player, after.tick, after.time], [frozen.player, frozen.tick, frozen.time]);
     await closeSettings();
   }
+  if (hasTrack('flight:world')) await replaceScene('session-mode', 'flight-world', 'flight:world');
   if (hasTrack('flight:atlas')) await replaceScene('session-mode', 'flight-atlas', 'flight:atlas');
   const cityTrack = initial.trackChoices.find(track => track.name.startsWith('Meridian City / free'));
   assert.ok(cityTrack, 'Meridian City is available on the packaged game');
   await replaceScene('session-mode', 'free-roam', cityTrack.id);
-  await expectStyle('realistic', 'balanced', 'game-engine');
+  await expectStyle('realistic', 'balanced');
   await click('start-button');
   await driveUntil(`${state}.phase === "racing"`, 12000);
   const cityDiagnostic = `(() => {
@@ -310,6 +329,8 @@ export async function verifyGraphicsStyle({ evaluate, observe, waitFor, click, t
   try {
     await waitFor('innerWidth === 360 && document.body.dataset.touch === "on"');
     assert.equal(await evaluate('document.getElementById("portal-link").href'), portal);
+    await touchTap('seattle-look-right');
+    await waitFor(`${diag}.driveCamera?.view === "right"`);
     await openSettings(() => touchTap('help-button'));
     const phone = await evaluate(`(() => {
       const e = ${selector}, r = e.getBoundingClientRect();
@@ -325,13 +346,15 @@ export async function verifyGraphicsStyle({ evaluate, observe, waitFor, click, t
     assert.deepEqual(cityNative.camera, cityEngine.camera);
     assert.deepEqual(await observe(), cityPaused);
     assert.deepEqual(await controls(), citySettings);
-    await chooseStyle('realistic', 'game-engine');
+    await chooseStyle('realistic');
     const cityRestored = await sampleFrame();
     expectDetail(cityRestored.outdoor, 'meridian');
     assert.ok(cityRestored.engineRenderCalls > cityEngine.engineRenderCalls && cityRestored.engineMeshDrawCalls > 0);
     assert.deepEqual(cityRestored.camera, cityEngine.camera);
     assert.deepEqual(cityRestored.engineCamera, cityEngine.engineCamera);
     assert.equal(cityRestored.outdoor.seconds, cityEngine.outdoor.seconds);
+    assert.equal(await evaluate(`${diag}.driveCamera.view`), 'right', 'Meridian retains the touch glance across style changes');
+    assert.deepEqual(await glErrors(), [], 'phone style round trip left WebGL errors');
     assert.deepEqual(await observe(), cityPaused);
     assert.deepEqual(await controls(), citySettings);
     await screenshot('graphics-style-phone-settings.png');

@@ -1,6 +1,7 @@
 import { buildFoundryHills } from './foundry-hills.js';
 import { buildIronworks, paintFoundrySigns } from './foundry-works.js';
 import { buildBents } from './foundry-bridge.js';
+import { withRaceRival } from './racer-vehicles.js';
 
 const iron = 0x364647, zinc = 0xa8b1b0, oxide = 0x934931, amber = 0xff912d;
 
@@ -277,7 +278,8 @@ function dressCourse(GE, art, track, panel, hills) {
   return segments;
 }
 
-export function createFoundryDetail(GE, { root, high, lighting, assets }) {
+export function createFoundryDetail(GE, options) {
+  let { root, high, lighting, assets } = options;
   let scene, track, land, props, disposed = false;
   function build(track) {
     const art = workshop(GE, assets, high);
@@ -297,7 +299,7 @@ export function createFoundryDetail(GE, { root, high, lighting, assets }) {
       throw error;
     }
   }
-  return {
+  return withRaceRival(GE, options, {
     update(frame, eye) {
       if (disposed) return;
       land = props = null;
@@ -334,5 +336,5 @@ export function createFoundryDetail(GE, { root, high, lighting, assets }) {
       scene?.dispose();
       scene = track = land = props = null;
     },
-  };
+  });
 }

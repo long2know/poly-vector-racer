@@ -77,7 +77,7 @@ function cityDomain(world) {
   const water = world.areas.filter(area => area.kind === 'water');
   const land = world.areas.filter(area => area.kind !== 'water');
   const wet = (x, z) => water.some(area => contains(area.points, x, z));
-  function pavement(x, z, asphaltOnly = false) {
+  function pavement(x, z, asphaltOnly = false, ceiling) {
     let best;
     for (const s of strips.at(x, z)) {
       if (asphaltOnly && s.walk) continue;
@@ -86,7 +86,8 @@ function cityDomain(world) {
       const lateral = Math.abs(dx * s.dz - dz * s.dx);
       if (lateral > s.half + (asphaltOnly ? 0 : s.sidewalk)) continue;
       const y = s.a.y + (s.b.y - s.a.y) * along / s.length + (lateral > s.half ? s.step : s.walk ? .025 : 0);
-      if (asphaltOnly && ((best !== undefined && Math.abs(best - y) > .03) ||
+      if (ceiling !== undefined && y > ceiling) continue;
+      if (asphaltOnly && ceiling === undefined && ((best !== undefined && Math.abs(best - y) > .03) ||
           // A raised deck over dry land gives an XZ query two possible receivers.
           (y > world.groundY + .2 && !wet(x, z)))) return undefined;
       best = best === undefined ? y : Math.max(best, y);
@@ -142,9 +143,25 @@ function cityDomain(world) {
 // a live vehicle, walker or the trailing camera actually enters its bay.
 function occupied({ x, z }, frame, eye) {
   if (d2(x, z, frame.player.x, -frame.player.z) < 5 ** 2 || d2(x, z, eye.x, eye.z) < 3 ** 2) return true;
+  if (frame.rival && d2(x, z, frame.rival.car.x, -frame.rival.car.z) < 5 ** 2) return true;
   for (const { actor: { car } } of frame.traffic) if (d2(x, z, car.x, -car.z) < 5 ** 2) return true;
   for (const { walker } of frame.pedestrians) if (d2(x, z, walker.x, -walker.z) < 3 ** 2) return true;
   return false;
+}
+
+// The fleet mesh is rigid and its origin is between the tyre patches.
+// Fit the two loaded axles to the actual approach, not the sprung COM.
+function fleetPose(domain, car, matrix, model) {
+  const x = car.x - rideHeight * matrix[4], z = car.z - rideHeight * matrix[6];
+  const y = car.y - rideHeight * matrix[5];
+  if (car.grounded && car.suspension?.every(load => load > 0)) {
+    const axle = model.wheelbase ? model.wheelbase * chassisLength / (2 * model.length) : rearAxle;
+    const road = s => domain.pavement(x + s * matrix[8], z + s * matrix[10], true, car.y + .65);
+    const front = road(axle), rear = road(-axle), center = (front + rear) / 2;
+    if (Math.abs(center - y) < .65)
+      return { x, y: center, z, pitch: Math.atan2(front - rear, 2 * axle * Math.cos(car.pitch)) };
+  }
+  return { x, y, z, pitch: car.pitch };
 }
 
 function tyreGround(domain, car) {
@@ -346,8 +363,8 @@ export function createCityOutdoor(GE, { studio, root, high, lighting, assets }) 
         const kind = kinds[actor.style] ?? 'hatch', model = GE.automobileSize?.[kind];
         if (!canCars || !model) continue;
         const scale = [chassisWidth / model.width, roofHeight / model.height, chassisLength / model.length];
-        const paint = fleet.place(kind, seedFor(actor.id), car.x - rideHeight * matrix[4], car.y - rideHeight * matrix[5],
-          -car.z + rideHeight * matrix[6], car.yaw, car.pitch, car.roll, m.distance, car.braking ?? false,
+        const at = fleetPose(domain, car, matrix, model);
+        const paint = fleet.place(kind, seedFor(actor.id), at.x, at.y, -at.z, car.yaw, at.pitch, car.roll, m.distance, car.braking ?? false,
           { speed: m.speed, steer: car.steer * .5, driverId: seedFor(`driver/${actor.id}`), seconds: frame.seconds, scale });
         if (!Number.isFinite(paint)) continue;
         submitted.push(...draws);

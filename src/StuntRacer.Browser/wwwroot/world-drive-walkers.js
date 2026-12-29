@@ -34,11 +34,11 @@ function distanceToLine(x, z, a, b, c, d) {
   return Math.hypot(x - a - dx * t, z - b - dz * t);
 }
 
-function onFootprint(x, z, ring) {
+function onFootprint(x, z, ring, margin = 1.1) {
   let enclosed = false;
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
     const [a, b] = ring[j], [c, d] = ring[i];
-    if (distanceToLine(x, z, a, b, c, d) < 1.1) return true;
+    if (distanceToLine(x, z, a, b, c, d) < margin) return true;
     if ((b > z) !== (d > z) && x < a + (z - b) * (c - a) / (d - b)) enclosed = !enclosed;
   }
   return enclosed;
@@ -140,7 +140,7 @@ function walkerPose(path, span, time, car) {
   return {
     id: path.id, x, z, yaw: path.heading + Math.PI * (1 - smooth(-.16, .16, direction)),
     phase: passed * span.length * (2 * Math.PI / (1.25 * path.scale)),
-    stride: smooth(0, .45, Math.abs(direction)), scale: path.scale,
+    stride: smooth(0, .45, Math.abs(direction)), scale: path.scale, speed: path.speed * Math.abs(direction),
     palette: path.palette, distance, yielding, opacity: smooth(carClearance, 5.25, distance),
   };
 }
@@ -204,12 +204,29 @@ export class SeattleWalkers {
           if (walker.y !== null && visible(walker) && this.unobstructed(walker.x, walker.z)) candidates.push(walker);
         }
     this.poses = candidates.sort((a, b) => a.distance - b.distance || a.id - b.id).slice(0, visibleLimit);
+    if (frame.outdoor) {
+      frame.outdoor.walkers = this.poses;
+      frame.outdoor.streetClear = this.streetClear;
+    }
     for (const walker of this.poses) {
       const index = walker.palette;
       this.rigs[index] ??= makeWalkerRig(this.graphics, palettes[index]);
-      appendWalker(frame.draws, this.rigs[index], walker, { grounded: true, shadow: false, opacity: walker.opacity });
+      // Draw objects are copied at the 2048 m rebase. Carry this exact
+      // actor identity through the copy, not a shared limb mesh handle.
+      appendWalker(frame.draws, this.rigs[index], walker, { grounded: true, shadow: false, opacity: walker.opacity, walker });
     }
   }
+
+  streetClear = (x, z, radius) => {
+    if (!this.unobstructed(x, z)) return false;
+    if (radius <= 1.1) return true;
+    // A clear trunk alone isn't enough: a canopy inside a mapped building
+    // can leave an apparently detached tuft sticking out of a facade.
+    for (let i = cell(x - radius); i <= cell(x + radius); i++)
+      for (let j = cell(z - radius); j <= cell(z + radius); j++)
+        if (this.footprints.get(key(i, j))?.some(ring => onFootprint(x, z, ring, radius))) return false;
+    return true;
+  };
 
   supported(tile, x, z) {
     return inside(this.bounds, x, z) && this.terrain.hasVisibleSidewalk(x, z)

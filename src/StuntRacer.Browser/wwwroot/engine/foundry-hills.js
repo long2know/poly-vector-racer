@@ -8,7 +8,7 @@ const verge = (x, z) => abs(hypot(x, max(0, abs(z) - 125)) - 60);
 const plots = [[-122, -92, 31, 38, 1], [6, -54, 27, 24, .66], [129, 78, 33, 37, .89],
   [-30, 257, 44, 24, .85], [-135, -212, 33, 15, .7], [76, -261, 32, 19, .54]];
 const yards = [[-82, 85, 13, 21], [-9, 57, 29, 29], [-19, -107, 14, 17],
-  [13, -228, 29, 15, 4], [110, -69, 20, 28], [15, -302, 21, 12, 24]];
+  [13, -228, 29, 15], [110, -69, 20, 28], [15, -302, 21, 12]];
 const lanes = [
   [[-79, 68], [-77, 35], [-83, 7], [-77, -24], [-84, -54], [-82, -93], [-79, -119],
     [-91, -147], [-90, -171], [-66, -205], [-31, -218], [-12, -218]],
@@ -25,6 +25,10 @@ function ease(x, a, b) {
 }
 
 function relief(x, z, distance) {
+  // A boosted departure can travel well past the trestles before the
+  // one-second ground recovery. Keep the whole run-out at RaceScene's
+  // actual ground datum; put the ridges beyond it, not above a fallen car.
+  if (distance <= 220) return -.07;
   const low = 3.4 + 2.5 * sin(x * .041 + z * .016) + 2.2 * cos(z * .052 - x * .018)
     + 1.35 * sin(.086 * x - .058 * z) * cos(.054 * x + .065 * z);
   // Two oblique watersheds, rather than a skirt at a constant range.
@@ -33,12 +37,8 @@ function relief(x, z, distance) {
     + 4.1 * cos(.048 * u + .029 * v) + 1.8 * sin(.092 * v - .061 * u);
   const peaks = 59 + 31 * sin(.012 * u - .005 * v) + 24 * cos(.015 * v + .011 * u)
     + 5 * sin(.043 * u + .021 * v);
-  const swale = .83 + .66 * sin(.123 * x + .048 * z) * cos(.041 * x - .079 * z);
-  let y = swale * ease(distance, 4, 21) + low * ease(distance, 15, 65) + ridge * ease(distance, 34, 156)
-    + peaks * ease(distance, 147 + 53 * cos(.011 * v - .015 * u), 405);
-  y *= 1 - .53 * ease(distance, 464, 820);
-  for (const yard of yards) y = mix(yard[4] ?? 0, y, ease(margin(x, z, yard), 2, 27));
-  return y - .07;
+  const y = low + ridge + peaks * ease(distance, 224 + 53 * cos(.011 * v - .015 * u), 405);
+  return y * ease(distance, 220, 321) * (1 - .53 * ease(distance, 464, 820)) - .07;
 }
 
 function samples(half) {
@@ -211,7 +211,7 @@ function serviceLanes(GE, art, height) {
   const ballast = art.finish('ballast', { color: 0x8d8270, roughness: .93 });
   GE.applyOutdoorGround(ballast, art.assets, 'concrete');
   for (const [x, z, w, d] of yards)
-    art.wall(ballast, [x, height(x, z) - .25, z], [w * 2 - 1, .69, d * 2 - 1]);
+    art.wall(ballast, [x, height(x, z) - .334, z], [w * 2 - 1, .69, d * 2 - 1]);
   const lane = [], positions = [], colors = [], uv = [], indices = [];
   const cross = [[-2.1, .24], [-1.52, .56], [-.95, .85], [0, .55], [.95, .82], [1.53, .59], [2.1, .25]];
   for (const path of lanes) {
@@ -230,7 +230,7 @@ function serviceLanes(GE, art, height) {
       const angle = Math.atan2(b[1] - a[1], b[0] - a[0]);
       for (const [j, [offset, shade]] of cross.entries()) {
         const x = p[0] - offset * sin(angle), z = p[1] + offset * cos(angle), n = positions.length / 3;
-        positions.push(x, height(x, z) + .044, z);
+        positions.push(x, height(x, z) + .016, z);
         colors.push(shade, shade * .79, shade * .54);
         uv.push(x * .37, z * .37);
         if (i && j) indices.push(n - 8, n - 7, n, n, n - 1, n - 8);

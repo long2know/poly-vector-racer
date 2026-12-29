@@ -27,6 +27,24 @@ function yardScene(yard = world) {
   return { meshes, scene, draw: (snapshot, dt = 1 / 60) => scene.update(snapshot, dt).draws };
 }
 
+test('Block Rush supports front and side inspection and clears the view on a recovery or restart', () => {
+  const { scene } = yardScene();
+  const current = { ...state, recoveries: 0 };
+  const frame = () => scene.update(current, 1 / 60);
+  const chase = frame().camera;
+  scene.cameraControls.setView('rear');
+  const front = frame();
+  assert.ok(front.camera.eye[2] > car.z + 5 && front.camera.target[2] === car.z);
+  assert.equal(front.outdoor.eye, front.camera.eye);
+  current.recoveries++;
+  assert.deepEqual(frame().camera, chase);
+  scene.cameraControls.setView('left');
+  assert.ok(frame().camera.eye[0] < car.x - 5);
+  current.tick = 0;
+  current.phase = 'countdown';
+  assert.deepEqual(frame().camera, chase);
+});
+
 test('the Neon Yard meshes use the authored fence, marked branch and glowing start opening', () => {
   const { scene, draw } = yardScene();
   assert.ok(draw(state).some(item => item.mesh === scene.road));

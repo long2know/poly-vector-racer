@@ -144,6 +144,24 @@ test('native rear contact on an isolated bridge deck still paints on the shared 
   outdoor.dispose();
 });
 
+test('a loaded fleet car straddles the bridge toe without moving an airborne car or authorizing an ambiguous skid', async t => {
+  const bridge = { ...road('ramp', p(-45, .04, 0), p(0, .04, 0), true),
+    points: [p(-45, .04, 0), p(0, .04, 0), p(40, 8.04, 0)] };
+  const { log, outdoor, update } = setup({ ...world, roads: [bridge] });
+  t.after(() => outdoor.dispose());
+  await new Promise(setImmediate);
+  const actor = { ...car, x: 0, y: .9, yaw: Math.PI / 2 };
+  const send = car => update({ city: { ...activity, traffic: [{ ...traffic[0], car }] } });
+  send(actor);
+  const [, , x, y, z, , pitch] = log.fleet.at(-1);
+  assert.equal(x, 0);
+  assert.equal(Math.abs(z), 0);
+  assert.ok(Math.abs(y - .17) < 1e-6 && Math.abs(Math.tan(pitch) - .1) < 1e-6);
+  assert.equal(log.tyres.at(-1).tyre.slip, 0);
+  send({ ...actor, y: 1.55, grounded: false });
+  assert.ok(Math.abs(log.fleet.at(-1)[3] - .55) < 1e-6);
+});
+
 test('the actual city draw groups are replaced only by submitted actors; poses and distance follow native IDs', async () => {
   const { outdoor, log, update, root, camera } = setup();
   let frame = update({});

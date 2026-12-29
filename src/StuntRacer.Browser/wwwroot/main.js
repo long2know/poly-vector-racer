@@ -163,7 +163,7 @@ function phaseChanged(preserveView = false) {
   $('finish-panel').hidden = state.phase !== 'finished';
   updateTransmissionControls();
   if (preserveView) endViewDrag();
-  if (preserveView || flightPlaying() || seattlePlaying()) updateViewControls();
+  if (preserveView || playing()) updateViewControls();
   else resetView();
   updateWorldAircraftControl();
   $('atlas-ap').hidden = !atlasFlight || state.phase !== 'racing';
@@ -633,12 +633,12 @@ function updateFlightHudMode() {
   text('flight-hud-button', chaseHud ? 'HUD ON' : 'HUD OFF');
 }
 
-function flightPlaying() {
-  return Boolean(state?.flight) && (state.phase === 'racing' || state.phase === 'countdown');
+function playing() {
+  return state?.phase === 'racing' || state?.phase === 'countdown';
 }
 
-function seattlePlaying() {
-  return Boolean(state?.drive) && (state.phase === 'racing' || state.phase === 'countdown');
+function flightPlaying() {
+  return Boolean(state?.flight) && playing();
 }
 
 function endViewDrag(event) {
@@ -647,22 +647,33 @@ function endViewDrag(event) {
   viewDrag = null;
   canvas.classList.remove('orbiting');
   if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
+  if (event && event.type !== 'pointerup' && !state.flight) scene.cameraControls.setView('forward');
 }
 
 function updateViewControls() {
   const view = state?.flight ? scene.flightView : 'forward';
-  const playing = flightPlaying();
+  const flying = flightPlaying();
   document.body.dataset.flightView = view;
-  $('flight-view-controls').hidden = !playing;
-  $('seattle-view-controls').hidden = !seattlePlaying();
-  $('training-scan-button').hidden = !playing || !hasScanner(state?.flight);
-  if (!playing) landmarkLabels.clear();
+  $('flight-view-controls').hidden = !flying;
+  $('seattle-view-controls').hidden = !playing() || flying;
+  $('training-scan-button').hidden = !flying || !hasScanner(state?.flight);
+  if (!flying) landmarkLabels.clear();
   text('flight-view-reset', view === 'forward' || scene?.terrain ? 'CENTER VIEW'
     : `${view.replace('-', ' ').toUpperCase()} / CENTER`);
-  if (state?.drive) canvas.title = camera === 'chase'
-    ? 'Drag to orbit the car. Press 5 or choose Center to reset.'
-    : 'Use the number keys or glance buttons to look around. Press 5 or choose Center to reset.';
-  else canvas.title = !state?.flight ? '' : camera === 'chase'
+  if (!state?.flight) {
+    const chase = camera === 'chase';
+    text('drive-view-hint', chase ? 'DRAG TO ORBIT' : 'LOOK AROUND');
+    text('seattle-look-rear', chase ? 'FRONT' : 'AFT');
+    for (const direction of ['left', 'rear', 'right']) {
+      const button = $(`seattle-look-${direction}`);
+      const label = chase ? `View car from the ${direction === 'rear' ? 'front' : direction}`
+        : `Look ${direction === 'rear' ? 'aft' : direction}`;
+      button.setAttribute('aria-label', label);
+      button.title = `${label} (${button.getAttribute('aria-keyshortcuts')})`;
+    }
+    canvas.title = chase ? 'Drag to orbit the car. Press 5 or choose Center to reset.'
+      : 'Use the number keys or glance buttons to look around. Press 5 or choose Center to reset.';
+  } else canvas.title = camera === 'chase'
     ? 'Drag to orbit the aircraft. Press 5 to center the view.'
     : 'Use the number keys to look around. Press 5 to look forward.';
 }
@@ -670,7 +681,7 @@ function updateViewControls() {
 function resetView() {
   endViewDrag();
   if (state?.flight) scene.setFlightView('forward');
-  if (state?.drive) scene.seattleCamera.setView('forward');
+  else scene.cameraControls.setView('forward');
   updateViewControls();
 }
 
@@ -702,8 +713,8 @@ async function startRun(restart = false) {
       state = JSON.parse(api.Observe());
       phaseChanged();
       input.setFlightThrottle(state.flight.aircraft.throttle);
-      resetView();
-    } else if (state.drive) resetView();
+    }
+    resetView();
     previousTime = undefined;
     canvas.focus({ preventScroll: true });
   } finally {
@@ -793,9 +804,9 @@ async function action(name, value) {
     scene.setFlightView(value);
     updateViewControls();
     canvas.focus({ preventScroll: true });
-  } else if (name === 'seattle-view' && seattlePlaying()) {
+  } else if (name === 'drive-view' && !state.flight && playing()) {
     endViewDrag();
-    scene.seattleCamera.setView(value);
+    scene.cameraControls.setView(value);
     canvas.focus({ preventScroll: true });
   } else if (name === 'flight-hud' && state.flight && camera === 'chase') {
     chaseHud = !chaseHud;
@@ -836,7 +847,7 @@ async function action(name, value) {
       toast(scene.terrain ? 'Returned to the selected departure.' : hasScanner(state.flight)
         ? 'Returned to the range briefing.' : 'Aircraft recovered to the runway.', 2500);
     } else {
-      if (state.drive) resetView();
+      resetView();
       toast('Car recovered. A time penalty was added to your run.', 2500);
     }
   } else if (name === 'gear' && state.flight) {
@@ -897,7 +908,7 @@ function configureTrack(track) {
   compatibility = JSON.parse(api.DescribeCompatibility());
   const foundry = compatibility.trackData === 'authored' && compatibility.authoredTrackId === 'foundry';
   const meridian = city && compatibility.trackData === 'authored-city-world';
-  graphics.setOutdoorScene(foundry ? 'foundry' : meridian ? 'meridian' : null);
+  graphics.setOutdoorScene(flying ? 'flight' : foundry ? 'foundry' : meridian ? 'meridian' : 'drive');
   if (state.stunt?.mode === 'hard-driving' && hardTransmission === 'manual') {
     api.Command('transmission:manual');
     state = JSON.parse(api.Observe());
@@ -935,7 +946,7 @@ function configureTrack(track) {
   canvas.setAttribute('aria-label', flying
     ? `3D flight game. A and D bank, Q and E steer the rudder, plus and minus set throttle. Use 5 to center the view.${duel ? ' T scans the nearby glider.' : training ? ' T scans nearby practice props.' : ''} Open Controls for all options.`
     : drive ? 'Seattle Scenic Drive. Drag to orbit in chase view. Use number keys or camera buttons to look around, and 5 to center. Open Controls for all options.'
-      : arcade ? 'Block Rush driving game. Accelerate with W and steer with A and D to pop foam cubes. Open Controls for all options.' : drivingCanvasLabel);
+      : arcade ? 'Block Rush driving game. Accelerate with W and steer with A and D to pop foam cubes. Drag to orbit in chase view; 5 centers the camera. Open Controls for all options.' : drivingCanvasLabel);
   $('hud').setAttribute('aria-label', flying ? 'Flight dashboard' : drive ? 'Seattle driving dashboard' : arcade ? 'Block Rush dashboard' : 'Race dashboard');
   $('training-dashboard').setAttribute('aria-label', duel ? 'Air Tag Duel scoreboard' : 'Training scanner');
   $('training-scan-button').setAttribute('aria-label', duel ? 'Scan nearby rival glider' : 'Scan nearby practice prop');
@@ -1556,7 +1567,7 @@ async function applyVisualStyle(style) {
 
 function replaceTrack(track) {
   try {
-    const { quality, style } = graphics;
+    const { quality, requestedStyle: style } = graphics;
     dismissToast();
     cancelAnimationFrame(frame);
     audio.silence();
@@ -1639,6 +1650,7 @@ function tick(now) {
       : scene.update(state, renderDt, camera, compatibility);
     const submissionStart = performance.now();
     const simSeconds = state.tick * compatibility.simulationStepSeconds;
+    if (state.flight) renderFrame.outdoor.seconds = simSeconds;
     const submitted = graphics.render(renderFrame.draws, renderFrame.camera, now / 1000, renderFrame.outdoor, simSeconds);
     if (graphics.outdoorError) {
       reportVisualStyleFailure('realistic', graphics.outdoorError);
@@ -1714,7 +1726,7 @@ function bind() {
     button.addEventListener('click', () => { void action('flight-view', button.dataset.view).catch(fail); });
   }
   for (const button of $('seattle-view-controls').querySelectorAll('[data-view]')) {
-    button.addEventListener('click', () => { void action('seattle-view', button.dataset.view).catch(fail); });
+    button.addEventListener('click', () => { void action('drive-view', button.dataset.view).catch(fail); });
   }
   on('world-label-button', 'world-labels');
   on('world-road-button', 'world-roads');
@@ -2044,7 +2056,7 @@ function bind() {
     fail(new Error('The WebGL context was lost. Reload to recreate GPU resources.'));
   });
   canvas.addEventListener('pointerdown', event => {
-    if (!ready || trackBusy || !(flightPlaying() || seattlePlaying()) || camera !== 'chase' || viewDrag || event.button !== 0) return;
+    if (!ready || trackBusy || !playing() || camera !== 'chase' || viewDrag || event.button !== 0) return;
     event.preventDefault();
     canvas.setPointerCapture(event.pointerId);
     viewDrag = { id: event.pointerId, x: event.clientX, y: event.clientY };
@@ -2053,7 +2065,10 @@ function bind() {
   });
   canvas.addEventListener('pointermove', event => {
     if (event.pointerId !== viewDrag?.id) return;
-    if (event.pointerType === 'mouse' && !(event.buttons & 1)) { endViewDrag(event); return; }
+    if (event.pointerType === 'mouse') {
+      if (!(event.buttons & 1)) { endViewDrag(event); return; }
+      if (!canvas.hasPointerCapture(event.pointerId)) canvas.setPointerCapture(event.pointerId);
+    }
     const dx = event.clientX - viewDrag.x, dy = event.clientY - viewDrag.y;
     viewDrag.x = event.clientX;
     viewDrag.y = event.clientY;
@@ -2061,10 +2076,17 @@ function bind() {
     if (state.flight) {
       scene.orbitFlightView(dx, dy);
       if (document.body.dataset.flightView !== scene.flightView) updateViewControls();
-    } else scene.seattleCamera.orbitView(dx, dy);
+    } else scene.cameraControls.orbitView(dx, dy);
   });
-  for (const name of ['pointerup', 'pointercancel', 'lostpointercapture'])
-    canvas.addEventListener(name, endViewDrag);
+  // Chromium can drop capture just before delivering a held mouse move to the
+  // same canvas. Keep that gesture until release, cancellation or a real exit.
+  canvas.addEventListener('lostpointercapture', event => {
+    if (event.pointerType !== 'mouse' || !(event.buttons & 1)) endViewDrag(event);
+  });
+  canvas.addEventListener('pointerleave', event => {
+    if (!canvas.hasPointerCapture(event.pointerId)) endViewDrag(event);
+  });
+  for (const name of ['pointerup', 'pointercancel']) window.addEventListener(name, endViewDrag);
   window.addEventListener('resize', endViewDrag);
   document.addEventListener('fullscreenchange', () => {
     $('fullscreen-button').setAttribute('aria-pressed', String(Boolean(document.fullscreenElement)));
@@ -2179,6 +2201,7 @@ async function boot() {
       resolution: { width: canvas.width, height: canvas.height },
       audioState: audio.context?.state ?? 'locked', audioRms: audio.level(),
       audioEvents: audio.events, muted: audio.muted, camera,
+      driveCamera: !state.flight && scene.driveCamera ? structuredClone(scene.driveCamera) : null,
       flightHud: document.body.dataset.flightHud !== 'off',
       flightHandling: state.flight && !compatibility.flightSourceActive ? input.flightHandling : null,
       flightCamera: state.flight && scene.eye ? { view: scene.flightView,

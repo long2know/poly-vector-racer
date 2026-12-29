@@ -1,6 +1,7 @@
 import { meridianAtlas } from './meridian-atlas.js';
 import { buildFrontages } from './meridian-frontages.js';
 import { dressStreets } from './meridian-streets.js';
+import { withRaceRival } from './racer-vehicles.js';
 
 const ranges = { relief: [117, 177], joinery: [66, 101], street: [158, 222], grove: [296, 412] };
 const cell = 156;
@@ -225,9 +226,10 @@ function city(GE, assets, world, high, lighting) {
   };
 }
 
-export function createMeridianDetail(GE, { studio, root = studio.root, high, lighting, assets }) {
+export function createMeridianDetail(GE, options) {
+  let { studio, root = studio.root, high, lighting, assets } = options;
   let town, props, disposed = false;
-  return {
+  return withRaceRival(GE, options, {
     update(frame, eye) {
       props = null;
       if (disposed) return;
@@ -257,5 +259,5 @@ export function createMeridianDetail(GE, { studio, root = studio.root, high, lig
       town?.dispose();
       town = props = null;
     },
-  };
+  });
 }

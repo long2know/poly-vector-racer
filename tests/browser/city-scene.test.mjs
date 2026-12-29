@@ -59,3 +59,27 @@ test('city cars, walkers and gates use authoritative world poses rather than a c
   assert.equal(next.draws.find(draw => draw.mesh === scene.walkerRig.body).model[12], -47);
   assert.equal(frame.camera.logarithmicDepth, true);
 });
+
+test('Meridian views stay outside rotated walls and on the player’s level under the bridge', () => {
+  const scene = new CityScene({ mesh: mesh => mesh }, track, { ...world, areas: [] });
+  const wall = world.buildings[0], c = Math.cos(wall.yaw), s = Math.sin(wall.yaw);
+  const player = { ...car, x: wall.centerX - 15 * c, z: wall.centerZ + 15 * s, yaw: wall.yaw };
+  const lateral = ([x, , z]) => (x - wall.centerX) * c - (z - wall.centerZ) * s;
+  scene.cameraControls.setView('right');
+  const frame = scene.update({ ...state, player }, 1 / 60, 'chase');
+  assert.ok(lateral(scene.driveCamera.requested) > -wall.width / 2, 'the selected side points into a tower');
+  assert.equal(scene.driveCamera.obstruction, wall.id);
+  assert.ok(scene.driveCamera.clear && lateral(frame.camera.eye) < -wall.width / 2);
+  assert.equal(frame.outdoor.eye, frame.camera.eye);
+  assert.equal(frame.camera.logarithmicDepth, true);
+
+  const beneath = { ...state, player: { ...car, x: 30, y: 1, speed: 0 } };
+  scene.update(beneath, 1 / 60);
+  scene.cameraControls.setView('rear');
+  for (const dy of [1000, -1000]) {
+    scene.cameraControls.orbitView(0, dy);
+    const { camera } = scene.update(beneath, 1 / 60);
+    assert.ok(camera.eye[0] > 34 && camera.eye[0] < 40, 'view is ahead of the car under the elevated strip');
+    assert.ok(camera.eye[1] > 1 && camera.eye[1] < 7.5, 'the lens neither clips into terrain nor pops above the bridge');
+  }
+});
