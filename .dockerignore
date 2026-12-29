@@ -11,3 +11,4 @@ node_modules
 **/obj
 **/__pycache__
 tests
+src/StuntRacer.Browser/wwwroot/engine/game-engine

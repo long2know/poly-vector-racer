@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { registerHooks } from 'node:module';
 import { resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import test from 'node:test';
@@ -220,6 +221,8 @@ function styleFixture() {
       return handle;
     },
     deleteVertexArray: handle => remove(arrays, handle),
+    createBuffer: () => ({}), bindVertexArray() {}, bindBuffer() {}, bufferData() {},
+    enableVertexAttribArray() {}, vertexAttribPointer() {}, deleteBuffer() {},
   };
   const canvas = new EventTarget();
   canvas.getContext = name => name === 'webgl2' ? gl : null;
@@ -290,6 +293,31 @@ test('failed Realistic allocation, compilation, or linking leaves Polygonal inta
     assert.equal(graphics.style, 'realistic');
     graphics.dispose();
   }
+});
+
+test('disposing during the shared import cancels activation and frees retained mesh sources', async t => {
+  const module = 'data:text/javascript,export%20{}';
+  const hook = registerHooks({
+    resolve(specifier, context, next) {
+      return specifier === './game-engine/outdoor.js' ? { url: module, shortCircuit: true } : next(specifier, context);
+    },
+  });
+  t.after(() => hook.deregister());
+  const { graphics, arrays } = styleFixture();
+  graphics.setOutdoorScene('foundry');
+  const mesh = graphics.mesh({ vertices: new Float32Array(30) });
+  assert.ok(graphics.meshSources.has(mesh));
+  const pending = graphics.setStyle('realistic'), request = graphics.outdoorRequest;
+  assert.ok(graphics.diagnostics().engineLoading);
+  graphics.dispose();
+  assert.equal(await pending, false);
+  await import(module);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(request.modules, undefined, 'late import must not queue a warmup on the retired renderer');
+  assert.equal(graphics.diagnostics().engineLoading, false);
+  assert.equal(graphics.renderBackend, null);
+  assert.equal(graphics.meshSources.size, 0);
+  assert.equal(arrays.size, 0);
 });
 
 test('context loss invalidates the Realistic resources and releases JavaScript mesh and receipt references', () => {
@@ -456,9 +484,9 @@ async function browserFixture(moduleUrl) {
       opacity: gl.getUniform(graphics.scene.handle, graphics.scene.uniforms.opacity),
       error: gl.getError(),
     };
-    const sampleDeck = async logarithmicDepth => {
+    const sampleDeck = async (logarithmicDepth, deck = mesh, actor = ghost) => {
       const outside = { ...camera, logarithmicDepth }, inside = { ...outside, eye: [0, 0, 4] };
-      const opaque = { mesh, shadow: false }, foreground = { mesh: ghost, shadow: false };
+      const opaque = { mesh: deck, shadow: false }, foreground = { mesh: actor, shadow: false };
       const faces = [{ ...opaque, face: 'front' }, { ...opaque, face: 'back', opacity: .36 }];
       const farther = behind.slice(), mirrored = behind.slice();
       farther[14] += 1;
@@ -718,6 +746,59 @@ async function browserFixture(moduleUrl) {
         }
       }
     }
+
+    // The actual served module is rejected once by CDP, then retried on this same graphics/context.
+    canvas.style.width = canvas.style.height = '64px';
+    graphics.setQuality('balanced');
+    graphics.setOutdoorScene('foundry');
+    const sharedMesh = graphics.mesh(geometry), sharedActor = graphics.mesh(ghostGeometry);
+    const fixtureDraws = [{ mesh: sharedMesh, shadow: false }];
+    const fixtureActor = { mesh: sharedActor, shadow: false };
+    const polygonalBefore = await read(fixtureDraws);
+    async function selectEngine() {
+      let settled = false, error = null;
+      const requested = Promise.resolve().then(() => graphics.setStyle('realistic'))
+        .catch(reason => { error = String(reason); }).finally(() => { settled = true; });
+      const deadline = performance.now() + 10000;
+      while (!settled && performance.now() < deadline) {
+        graphics.render(fixtureDraws, camera, 0);
+        await new Promise(requestAnimationFrame);
+      }
+      if (!settled) throw new Error('The shared style request never settled');
+      await requested;
+      await drain();
+      return { style: graphics.style, ...graphics.diagnostics(), error };
+    }
+    const failedEngine = await selectEngine();
+    const polygonalFallback = await read(fixtureDraws);
+    const enabledEngine = await selectEngine();
+    const methods = ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced'];
+    let engineStack = null;
+    for (const name of methods) {
+      const original = gl[name];
+      gl[name] = function(...args) {
+        if (!engineStack) {
+          const stack = new Error().stack;
+          if (stack.includes('/game-engine/outdoor.js')) engineStack = stack;
+        }
+        return original.apply(this, args);
+      };
+    }
+    let enginePixel;
+    try { enginePixel = await read(fixtureDraws); }
+    finally { for (const name of methods) delete gl[name]; }
+    const deliveredEngine = graphics.diagnostics();
+    const sharedGhost = {
+      base: await read(fixtureDraws),
+      ghost: await read([fixtureActor]),
+      blended: await read([{ ...fixtureActor, opacity: .4 }, ...fixtureDraws]),
+      occluded: await read([{ ...fixtureActor, model: behind, opacity: .4 }, ...fixtureDraws]),
+    };
+    const sharedLoopDeck = await sampleDeck(false, sharedMesh, sharedActor);
+    await graphics.setStyle('polygonal');
+    const polygonalAfter = await read(fixtureDraws);
+    result.shared = { failedEngine, enabledEngine, deliveredEngine, engineStack, enginePixel, sharedGhost, sharedLoopDeck,
+      polygonalBefore, polygonalFallback, polygonalAfter, final: graphics.diagnostics(), error: gl.getError() };
     return result;
   } finally {
     gl.deleteTexture(fixtureTexture);
@@ -732,6 +813,7 @@ test('real WebGL2: styling, queue, shadows, transparency, flight depth and map r
     assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(base.hostname));
     const moduleUrl = new URL('engine/graphics.js', base).href;
     const flightUrl = new URL('flight-scene.js', base).href;
+    const outdoorUrl = new URL('engine/game-engine/outdoor.js', base).href;
     const source = await readFile(new URL('../../src/StuntRacer.Browser/wwwroot/engine/graphics.js', import.meta.url), 'utf8');
     const flightSource = await readFile(new URL('../../src/StuntRacer.Browser/wwwroot/flight-scene.js', import.meta.url), 'utf8');
     const root = resolve('artifacts/performance');
@@ -742,9 +824,9 @@ test('real WebGL2: styling, queue, shadows, transparency, flight depth and map r
       '--headless=new', '--enable-automation', '--no-first-run', '--no-default-browser-check',
       ...(process.env.STUNT_ENABLE_GPU === '1' ? ['--enable-gpu'] : []),
       '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank',
-    ], { stdio: ['ignore', 'ignore', 'pipe'] });
+    ], { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, TMPDIR: process.env.TMPDIR ?? output } });
     let chromeErrors = '', socket, nextId = 0;
-    const pending = new Map(), interceptionErrors = [];
+    const pending = new Map(), interceptionErrors = [], engineRequests = [];
     chrome.stderr.on('data', data => { chromeErrors = (chromeErrors + data.toString()).slice(-12000); });
     function call(method, params = {}) {
       return new Promise((resolve, reject) => {
@@ -778,6 +860,15 @@ test('real WebGL2: styling, queue, shadows, transparency, flight depth and map r
           else request.resolve(message.result);
         } else if (message.method === 'Fetch.requestPaused') {
           const { requestId, request: intercepted } = message.params;
+          if (intercepted.url === outdoorUrl || intercepted.url.startsWith(`${outdoorUrl}?`)) {
+            engineRequests.push(intercepted.url);
+            const request = engineRequests.length === 1
+              ? call('Fetch.fulfillRequest', { requestId, responseCode: 503,
+                  responseHeaders: [{ name: 'Content-Type', value: 'text/plain' }] })
+              : call('Fetch.continueRequest', { requestId });
+            void request.catch(error => interceptionErrors.push(error.message));
+            return;
+          }
           const isModule = intercepted.url === moduleUrl || intercepted.url === flightUrl;
           void call('Fetch.fulfillRequest', { requestId, responseCode: 200,
             responseHeaders: [{ name: 'Content-Type', value: isModule ? 'text/javascript' : 'text/html' }],
@@ -788,7 +879,7 @@ test('real WebGL2: styling, queue, shadows, transparency, flight depth and map r
       });
       await call('Page.enable');
       await call('Runtime.enable');
-      await call('Fetch.enable', { patterns: [{ urlPattern: base.href }, { urlPattern: moduleUrl }, { urlPattern: flightUrl }] });
+      await call('Fetch.enable', { patterns: [base.href, moduleUrl, flightUrl, `${outdoorUrl}*`].map(urlPattern => ({ urlPattern })) });
       await call('Emulation.setDeviceMetricsOverride', { width: 800, height: 600, deviceScaleFactor: 2, mobile: false });
       await call('Page.navigate', { url: base.href });
       await sleep(200);
@@ -816,6 +907,49 @@ test('real WebGL2: styling, queue, shadows, transparency, flight depth and map r
       assert.deepEqual(result.afterReceipt, { pending: 0, completed: 2 });
       assert.deepEqual(result.latestEye, [0, 0, -6]);
       assert.equal(result.pendingFramesReadOnly, true);
+      const shared = result.shared;
+      assert.equal(engineRequests.length, 2, 'a rejected module must fetch again on the same page; cached rejection is not a retry');
+      assert.equal(engineRequests[0], outdoorUrl);
+      assert.notEqual(engineRequests[1], engineRequests[0], 'retry bypasses the browser’s rejected ESM cache entry');
+      assert.equal(shared.failedEngine.style, 'polygonal');
+      assert.equal(shared.failedEngine.renderBackend, 'polygonal');
+      assert.equal(shared.failedEngine.engineRevision, null);
+      assert.match(shared.failedEngine.error, /outdoor\.js/);
+      assert.equal(shared.failedEngine.engineLoading, false);
+      assert.equal(shared.failedEngine.engineRenderCalls, 0);
+      assert.equal(shared.enabledEngine.style, 'realistic', shared.enabledEngine.error);
+      assert.equal(shared.enabledEngine.renderBackend, 'game-engine');
+      assert.equal(shared.enabledEngine.engineLoading, false);
+      assert.equal(shared.enabledEngine.error, null);
+      assert.match(shared.enabledEngine.engineRevision, /^[a-f0-9]{40}$/i);
+      if (process.env.STUNT_ENGINE_REVISION) assert.equal(shared.enabledEngine.engineRevision, process.env.STUNT_ENGINE_REVISION);
+      assert.match(shared.engineStack, /game-engine\/outdoor\.js/, 'a GPU draw must originate from the served engine module');
+      assert.ok(shared.deliveredEngine.engineRenderCalls > shared.enabledEngine.engineRenderCalls);
+      assert.ok(shared.deliveredEngine.engineDrawCalls > 0 && shared.deliveredEngine.engineMeshDrawCalls > 0 &&
+        shared.deliveredEngine.engineTriangles > 0);
+      assert.deepEqual(shared.deliveredEngine.engineCamera.eye, [0, 0, 4]);
+      assert.deepEqual(shared.polygonalFallback, shared.polygonalBefore, 'a rejected engine leaves exact native pixels');
+      assert.deepEqual(shared.polygonalAfter, shared.polygonalBefore, 'leaving the engine restores exact native pixels');
+      assert.notDeepEqual(shared.enginePixel, shared.polygonalBefore, 'the engine must deliver its own pixels');
+      assert.equal(shared.final.renderBackend, 'polygonal');
+      assert.equal(shared.final.engineRevision, null);
+      assert.equal(shared.error, 0);
+      assert.deepEqual(shared.sharedGhost.occluded, shared.sharedGhost.base, 'shared opaque geometry occludes a ghost behind it');
+      assert.notDeepEqual(shared.sharedGhost.blended, shared.sharedGhost.ghost);
+      assert.notDeepEqual(shared.sharedGhost.blended, shared.sharedGhost.base);
+      assert.deepEqual(shared.sharedLoopDeck.inside, shared.sharedLoopDeck.insideSolid, 'shared loop interiors remain opaque');
+      assert.deepEqual(shared.sharedLoopDeck.occluded, shared.sharedLoopDeck.foreground, 'shared exterior respects opaque foreground');
+      assert.notDeepEqual(shared.sharedLoopDeck.outside, shared.sharedLoopDeck.outsideSolid, 'shared loop exterior is translucent');
+      assert.notDeepEqual(shared.sharedLoopDeck.outside, shared.sharedLoopDeck.background, 'shared loop exterior actually draws');
+      const { sharedGhost: ghost, sharedLoopDeck: deck } = shared;
+      for (let c = 0; c < 3; c++) {
+        assert.ok(Math.abs(ghost.blended[c] - .4 * ghost.ghost[c] - .6 * ghost.base[c]) <= 2,
+          `shared ghost channel ${c} must blend at 0.4 opacity`);
+        assert.ok(Math.abs(deck.outside[c] - .36 * deck.outsideSolid[c] - .64 * deck.background[c]) <= 2,
+          `shared loop exterior channel ${c} must blend once at 0.36 opacity`);
+        assert.ok(Math.abs(deck.withLater[c] - .4 * deck.laterSolid[c] - .6 * deck.outside[c]) <= 2,
+          `shared loop exterior must not occlude a later ghost in channel ${c}`);
+      }
       assert.equal(result.devicePixelRatio, 2);
       for (const sample of result.qualities) {
         const high = sample.quality === 'high';

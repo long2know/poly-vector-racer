@@ -21,6 +21,7 @@
 artifacts/
 .tools/
 node_modules/
+/src/StuntRacer.Browser/wwwroot/engine/game-engine/
 .env
 .env.*
 !.env.example

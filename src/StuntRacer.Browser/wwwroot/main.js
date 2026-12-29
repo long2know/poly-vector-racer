@@ -29,6 +29,7 @@ let viewDrag = null;
 let airTime = 0, fps = 0, fpsTime = performance.now(), fpsFrames = 0, cpuMs = 0, lastPhase;
 let callbacks = 0, lastCallbacks = 0, lastSubmitted = 0, lastSkipped = 0;
 let callbackRate = 0, submittedRate = 0, skippedRate = 0, simulationMs = 0, submissionMs = 0;
+let visualStyleRequest;
 let activeInput = emptyInput;
 let startupDeadline;
 let compatibility = { physicsProfile: 'authored', originalPhysicsAvailable: false, trackData: 'authored' };
@@ -875,12 +876,14 @@ function pause({ preserveView = false } = {}) {
 
 function updateStats() {
   const interval = fps > 0 ? (1000 / fps).toFixed(1) : '--';
+  const { renderBackend, engineRevision, engineRenderCalls } = graphics.diagnostics();
   text('stats', `${fps.toFixed(0)} FPS (GPU-completed) / ${interval} ms per frame\n` +
     `Browser ${callbackRate.toFixed(0)} callbacks/s / submitted ${submittedRate.toFixed(0)} frames/s\n` +
     `CPU ${cpuMs.toFixed(2)} ms / C# ${simulationMs.toFixed(2)} ms / draw ${submissionMs.toFixed(2)} ms\n` +
     `GPU timer ${graphics.gpuMilliseconds?.toFixed(2) ?? 'unavailable'} ms\n` +
     `GPU queue ${graphics.pendingFrames} / 2 / wait skips ${skippedRate.toFixed(0)}/s\n` +
     `${canvas.width} x ${canvas.height} / ${graphics.style} / ${graphics.quality} / simulation tick ${state.tick}\n` +
+    `Renderer ${renderBackend}${engineRevision ? ` @ ${engineRevision.slice(0, 12)} / ${engineRenderCalls} engine frames` : ''}\n` +
     `Physics ${compatibility.physicsProfile} / data ${compatibility.trackData}\n${graphics.device}`);
 }
 
@@ -892,6 +895,9 @@ function configureTrack(track) {
   if (!flying && !drive && (!Array.isArray(road.points) || road.points.length < 3)) throw new Error('The C# track definition is invalid.');
   state = JSON.parse(api.Observe());
   compatibility = JSON.parse(api.DescribeCompatibility());
+  const foundry = compatibility.trackData === 'authored' && compatibility.authoredTrackId === 'foundry';
+  const meridian = city && compatibility.trackData === 'authored-city-world';
+  graphics.setOutdoorScene(foundry ? 'foundry' : meridian ? 'meridian' : null);
   if (state.stunt?.mode === 'hard-driving' && hardTransmission === 'manual') {
     api.Command('transmission:manual');
     state = JSON.parse(api.Observe());
@@ -1514,19 +1520,38 @@ async function configureSourceAvailability() {
   }
 }
 
-function applyVisualStyle(style) {
-  let message = '';
-  try {
-    if (style !== graphics.style) graphics.setStyle(style);
-  } catch (error) {
-    const requested = style === 'realistic' ? 'Realistic' : 'Polygonal';
-    const applied = graphics.style === 'realistic' ? 'Realistic' : 'Polygonal';
-    message = `Couldn't apply ${requested} graphics on this device. Using ${applied}.`;
-    console.warn(message, error);
-  }
+function reportVisualStyleFailure(style, error) {
+  const requested = style === 'realistic' ? 'Realistic' : 'Polygonal';
+  const applied = graphics.style === 'realistic' ? 'Realistic' : 'Polygonal';
+  const message = `Couldn't apply ${requested} graphics on this device. Using ${applied}.`;
+  console.warn(message, error);
   $('graphics-style').value = graphics.style;
   text('graphics-style-status', message);
-  return message;
+  if (ready && !$('help-dialog').open) toast(message, 8000);
+}
+
+async function applyVisualStyle(style) {
+  const current = graphics, select = $('graphics-style');
+  const request = visualStyleRequest = {};
+  const isCurrent = () => visualStyleRequest === request && graphics === current && !failed && !disposed;
+  const previousStatus = $('graphics-style-status').textContent;
+  if (previousStatus && $('toast').textContent === previousStatus) dismissToast();
+  select.value = current.style;
+  try {
+    const pending = current.setStyle(style);
+    if (pending) {
+      select.setAttribute('aria-busy', 'true');
+      text('graphics-style-status', 'Preparing shared Realistic graphics…');
+      await pending;
+    }
+    if (!isCurrent()) return;
+    select.value = current.style;
+    text('graphics-style-status', '');
+  } catch (error) {
+    if (isCurrent()) reportVisualStyleFailure(style, error);
+  } finally {
+    if (isCurrent()) select.removeAttribute('aria-busy');
+  }
 }
 
 function replaceTrack(track) {
@@ -1542,7 +1567,7 @@ function replaceTrack(track) {
     graphics = new Graphics(canvas);
     graphics.setQuality(quality);
     configureTrack(track);
-    applyVisualStyle(style);
+    void applyVisualStyle(style);
     ready = false;
     lastPhase = undefined;
     previousTime = undefined;
@@ -1613,7 +1638,12 @@ function tick(now) {
     const renderFrame = state.flight ? scene.update(state, renderDt, camera)
       : scene.update(state, renderDt, camera, compatibility);
     const submissionStart = performance.now();
-    const submitted = graphics.render(renderFrame.draws, renderFrame.camera, now / 1000);
+    const simSeconds = state.tick * compatibility.simulationStepSeconds;
+    const submitted = graphics.render(renderFrame.draws, renderFrame.camera, now / 1000, renderFrame.outdoor, simSeconds);
+    if (graphics.outdoorError) {
+      reportVisualStyleFailure('realistic', graphics.outdoorError);
+      graphics.outdoorError = null;
+    }
     submissionMs = submissionMs * 0.95 + (performance.now() - submissionStart) * 0.05;
     if (submitted && landmarkLabels.enabled && scene.terrain && flightPlaying())
       landmarkLabels.update(renderFrame.landmarkAnchors ?? [], renderFrame.camera);
@@ -1624,7 +1654,7 @@ function tick(now) {
       text('start-label', startLabel());
       text('load-status', 'ENGINE READY / CLICK TO DRIVE');
       const styleStatus = $('graphics-style-status').textContent;
-      if (styleStatus && !$('help-dialog').open) toast(styleStatus, 8000);
+      if (styleStatus && !$('graphics-style').hasAttribute('aria-busy') && !$('help-dialog').open) toast(styleStatus, 8000);
       document.body.dataset.ready = 'true';
     }
     updateHud(seconds);
@@ -1718,8 +1748,7 @@ function bind() {
   });
   $('graphics-style').addEventListener('change', event => {
     if (!ready || trackBusy || failed) return;
-    const message = applyVisualStyle(event.target.value);
-    if (message && !$('help-dialog').open) toast(message, 8000);
+    void applyVisualStyle(event.target.value);
   });
   $('graphics-quality').addEventListener('change', event => {
     try { graphics.setQuality(event.target.value); }
@@ -2146,6 +2175,7 @@ async function boot() {
       simulationMilliseconds: simulationMs, submissionMilliseconds: submissionMs,
       callbackRate, submittedRate, skippedRate, pendingFrames: graphics.pendingFrames,
       skippedFrames: graphics.skippedFrames, quality: graphics.quality, visualStyle: graphics.style,
+      ...graphics.diagnostics(),
       resolution: { width: canvas.width, height: canvas.height },
       audioState: audio.context?.state ?? 'locked', audioRms: audio.level(),
       audioEvents: audio.events, muted: audio.muted, camera,
