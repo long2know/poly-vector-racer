@@ -482,19 +482,20 @@ function compactVertices(vertices) {
   return buffer;
 }
 
-function retryableImport(load) {
+function retryableImport(path) {
   let module, retry = 0;
-  return () => module ??= load(retry).catch(error => {
+  return () => module ??= import(retry ? `${path}?retry=${retry}` : path).catch(error => {
     module = null;
     retry++;
     throw error;
   });
 }
 
-const loadOutdoor = retryableImport(retry => retry ? import(`./game-engine/outdoor.js?retry=${retry}`)
-  : import('./game-engine/outdoor.js'));
-const loadCity = retryableImport(retry => retry ? import(`./city-outdoor.js?retry=${retry}`)
-  : import('./city-outdoor.js'));
+const loadOutdoor = retryableImport('./game-engine/outdoor.js');
+const loadVehicles = retryableImport('./racer-vehicles.js');
+const loadFoundry = retryableImport('./foundry-detail.js');
+const loadMeridian = retryableImport('./meridian-detail.js');
+const loadCity = retryableImport('./city-outdoor.js');
 const outdoorWarmups = new WeakMap();
 
 export class Graphics {
@@ -597,14 +598,23 @@ export class Graphics {
     const request = { abort: new AbortController() };
     request.promise = new Promise((resolve, reject) => Object.assign(request, { resolve, reject }));
     this.outdoorRequest = request;
-    const city = this.outdoorScene === 'meridian' ? loadCity() : null;
-    Promise.all([loadOutdoor(), city]).then(modules => {
-      if (this.outdoorRequest === request) request.modules = modules;
-    }, error => {
-      if (this.outdoorRequest !== request) return;
-      this.outdoorRequest = null;
-      request.reject(error);
-    });
+    const meridian = this.outdoorScene === 'meridian';
+    Promise.all([loadOutdoor(), loadVehicles(), meridian ? loadMeridian() : loadFoundry(), meridian ? loadCity() : null])
+      .then(async ([GE, vehicles, detail, city]) => {
+        if (this.outdoorRequest !== request) return;
+        const createDetail = meridian ? detail.createMeridianDetail : detail.createFoundryDetail;
+        if (typeof vehicles.createRacerVehicles !== 'function' || typeof createDetail !== 'function' ||
+            (meridian && typeof city?.createCityOutdoor !== 'function')) throw new Error('Incomplete outdoor scene adapter.');
+        // Only hand over the context on a live frame after all CPU-side image decoding has finished.
+        const assets = await GE.loadOutdoorAssets(this.quality === 'high', request.abort.signal);
+        if (this.outdoorRequest !== request) return assets.dispose();
+        request.modules = { GE, assets, createDetail, createVehicles: vehicles.createRacerVehicles,
+          createCityOutdoor: city?.createCityOutdoor };
+      }).catch(error => {
+        if (this.outdoorRequest !== request) return;
+        this.outdoorRequest = null;
+        request.reject(error);
+      });
     return request.promise;
   }
 
@@ -613,21 +623,19 @@ export class Graphics {
     if (!request) return;
     this.outdoorRequest = null;
     request.abort.abort();
+    request.modules?.assets.dispose();
     request.resolve(false);
   }
 
   async warmOutdoor(request, draws, camera, seconds, outdoorFrame, width, height) {
-    const gl = this.gl, [GE, city] = request.modules;
-    const outdoor = new RacerOutdoorRenderer(GE, gl);
+    const gl = this.gl, modules = request.modules;
+    const outdoor = new RacerOutdoorRenderer(modules.GE, gl, modules.assets);
+    request.modules = null; // The preparing renderer now owns and disposes the decoded assets.
     outdoorWarmups.set(gl, request);
     try {
       let preparation;
       try {
-        if (this.outdoorScene === 'meridian' && typeof city?.createCityOutdoor !== 'function') {
-          throw new Error('The Meridian outdoor renderer is missing its scene adapter.');
-        }
-        outdoor.initialize(this.canvas, this.outdoorScene, this.quality, mesh => this.meshSources.get(mesh),
-          city?.createCityOutdoor);
+        outdoor.initialize(this.canvas, this.outdoorScene, this.quality, mesh => this.meshSources.get(mesh), modules);
         preparation = outdoor.warm(draws, camera, seconds, outdoorFrame, width, height, request.abort.signal);
       } finally {
         outdoor.yieldToNative();

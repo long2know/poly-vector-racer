@@ -84,8 +84,9 @@ also lets you switch modes directly.
 In **Controls & Settings (? / H) → Visual Style**, choose **Polygonal** (the
 default) or **Realistic** without restarting. On **Foundry Heights** and
 **Meridian City**, Realistic loads the shared [game-engine](https://github.com/long2know/game-engine)
-Outdoor renderer for the current Racer session. City Cruise uses its street
-effects and nearby traffic and pedestrian models; Racer still controls the
+Outdoor renderer for the current Racer session. It uses detailed vehicles and
+cockpits, wooded hills and ironworks at Foundry, and dressed façades, nearby
+traffic, pedestrians and street effects in Meridian. Racer still controls the
 actors, collisions and camera. No scenery pack or second game server is needed.
 If preparation fails, Polygonal stays playable and you can retry. Other scenes
 keep their existing Realistic renderer. **Graphics Quality** (High fidelity or
@@ -338,7 +339,13 @@ before replacing any staged files. A failed check stops the build.
 
 The game serves `outdoor.js` (including one copy of Three.js), `outdoor.json`
 and `CREDITS.txt` together under `engine/game-engine/` relative to `/` or
-`BASE_URL`. These outputs are generated, not tracked. Racer needs no sibling
+`BASE_URL`. The module embeds the credited Rome/Vatican CC0 sky, elevations,
+stone pine and surface scans, plus Lock Nine's original concrete swatch.
+Only shared Realistic mode loads this art. The engine decodes it before the
+offscreen warm-up and owns the material treatments and lighting; Racer supplies
+the geometry, poses and placements. `stuntRacer.diagnostics().outdoor` reports
+the current vehicle, environment and the original draws they replaced.
+These outputs are generated, not tracked. Racer needs no sibling
 checkout, engine SDK or extra WASM app. To use a local copy of the **same**
 release archive, with the same checks:
 
@@ -826,6 +833,26 @@ done
 EVIDENCE_PIPELINE=reel node "$runner"
 ```
 
+`EVIDENCE_ROOT` selects the output tree (default `artifacts/shared-realistic`).
+Use a fresh root for each build. It also changes the default legacy bundle
+location under `builds/`; set `EVIDENCE_BUNDLE` if the host serves another path.
+
+To compare **previous engine Realistic / current engine Realistic / Polygonal**,
+skip the legacy build and capture. Set both variables below before the candidate
+loop and keep them set for `reel`:
+
+```bash
+export EVIDENCE_ROOT="$PWD/artifacts/renderer-pass-2"
+export EVIDENCE_REFERENCE_DIR="$PWD/artifacts/shared-realistic/rtx3070/shared"
+```
+
+The reference is a completed `shared` directory containing `report.json`
+and the per-view traces and media, not a build directory. Leave it in place
+and use a separate, non-default output root. If the browser, GPU, driver or
+flags changed, first recapture the previous build as `shared` in its own
+fresh root using the old reference inputs. Point the candidate and `reel`
+at that new `shared` directory.
+
 - **Timing:** High and Balanced at 1280×720, DPR 1, with native rAF, F3 and
   the same held W input. No capture, frame-clock override or encoding. After
   three seconds of driving, measure actual completed, submitted and skipped
@@ -836,17 +863,24 @@ EVIDENCE_PIPELINE=reel node "$runner"
   with a controlled display clock and virtual gamepad. Foundry chase and
   cockpit each run 15 seconds. Meridian runs 24 seconds to overtake traffic
   on Commerce Street and turn onto Civic Boulevard by Lantern Park. Each
-  candidate frame must match the legacy input, full `observe()` hash and
+  candidate frame must match the reference input, full `observe()` hash and
   submitted camera. The turn replay checks shared tyre marks, wind,
   reflections and nearby actors; the straight timing route does not reach
   the pedestrian path. **Video playback rate is not measured performance.**
-- **Verification:** The runner checks hosted JS/WASM and the staged engine
-  manifest, records the actual renderer, revision and engine calls, and
-  validates video frame counts with ffprobe. `EVIDENCE_ENGINE_REVISION`
+- **Visual GPU drain:** Set `EVIDENCE_GPU_DRAIN=1` for heavy scenes. The
+  capture clock polls a WebGL2 fence without blocking before advancing to
+  the next timestamp. A five-second timeout fails the capture; no frame
+  is retried or skipped. Native F3 timing is unaffected.
+- **Verification:** The runner checks hosted JS/WASM against the selected
+  bundle and verifies the staged engine manifest. Each timing trial and
+  visual view lists the scripts Chrome loaded and their SHA-256 digests
+  (`scriptSha256`). Polygonal must not request the shared engine, vehicle
+  or scene detail modules. The runner records the renderer, revision and
+  engine calls and validates video frame counts with ffprobe. `EVIDENCE_ENGINE_REVISION`
   optionally pins the expected engine SHA. The reel step rechecks the video,
   PNG and frame-data digests and matching trials before assembling
-  `artifacts/shared-realistic/rtx3070/comparison/reel.mp4` and the matched
-  stills. Each variant also has `report.json` and per-view `frames.json`.
+  `rtx3070/comparison/reel.mp4` and the matched stills under the output root.
+  Each variant also has `report.json` and per-view `frames.json`.
 
 Use `EVIDENCE_PIPELINE=timing` or `visual` to split the passes, and
 `EVIDENCE_SCENARIOS=foundry-chase,foundry-cockpit` or `meridian-chase`

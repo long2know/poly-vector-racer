@@ -70,9 +70,13 @@ function setup(layout = world) {
       return { begin: (seconds, eye) => { log.figureEye = eye; log.figureTime = seconds; },
         place: figure => log.figures.push(figure), end() {}, dispose: () => log.dispose++ };
     },
-    automobileSize: { hatch: { width: 1.9, height: 1.53, length: 3.77 } },
+    automobileSize: Object.fromEntries(['hatch', 'classic', 'estate', 'beetle', 'microbus', 'van']
+      .map(kind => [kind, { width: 1.9, height: 1.53, length: 3.77 }])),
     async buildOutdoorAutomobiles() {
-      return { begin: (camera, range, seconds) => { log.fleetFrame = { camera, range, seconds }; },
+      return { begin: (camera, range, seconds, rearViews) => {
+        log.fleetFrame = { camera, range, seconds };
+        log.rearViews = rearViews;
+      },
         place: (...args) => { log.fleet.push(args); return log.paint ? 0 : undefined; },
         finish() {}, dispose: () => log.dispose++ };
     },
@@ -143,6 +147,11 @@ test('native rear contact on an isolated bridge deck still paints on the shared 
 test('the actual city draw groups are replaced only by submitted actors; poses and distance follow native IDs', async () => {
   const { outdoor, log, update, root, camera } = setup();
   let frame = update({});
+  assert.equal(frame.outdoor.world, world);
+  assert.equal(frame.outdoor.seconds, state.tick / 120);
+  assert.equal(frame.outdoor.vehicle.mode, 'chase');
+  assert.ok(frame.outdoor.vehicle.wheels.every(draw => frame.draws.includes(draw) &&
+    !frame.outdoor.traffic[0].draws.includes(draw)), 'merging City actors preserves the separate player rig');
   assert.ok(frame.outdoor.traffic[0].draws.every(d => !outdoor.replaces(d)), 'no early suppression during fleet setup');
   await new Promise(resolve => setImmediate(resolve));
   frame = update({});
@@ -202,4 +211,51 @@ test('Racer supplies deterministic roadside sources to shared visuals and never 
   for (const { outdoor } of [a, b]) outdoor.dispose();
   assert.equal(a.log.weatherDisposed, 2);
   assert.equal(a.log.batchesDisposed, a.log.blocks.length);
+});
+
+test('parked visuals yield to live actors and never replace native draws or inflate traffic counts', async t => {
+  const layout = { ...world, buildings: [-1, 1].map(side => ({ centerX: side * 55, centerZ: 0, width: 38,
+    depth: 78, baseY: 0, height: 32, yaw: 0, style: 'terracotta' })) };
+  const { outdoor, log, camera, update } = setup(layout);
+  t.after(() => outdoor.dispose());
+  await new Promise(setImmediate);
+  const frame = update({ ghost: { enabled: true, car }, paceCar: car, lapTime: 5 });
+  const parked = () => log.fleet.filter(args => args[8] === undefined);
+  const first = parked();
+  assert.ok(first.length >= 4 && new Set(first.map(args => args[0])).size > 1);
+  assert.equal(outdoor.diagnostics().parkedAutomobiles, first.length);
+  assert.equal(outdoor.diagnostics().automobiles, traffic.length);
+  assert.equal(log.fleet[0][8], 0, 'the stationary native car keeps its driver and priority');
+  const native = [...frame.outdoor.traffic[0].draws, ...frame.outdoor.pedestrians[0].draws];
+  assert.deepEqual(frame.draws.filter(d => outdoor.replaces(d)), native);
+  for (const [, , x, , z] of first)
+    assert.ok(log.blocks.flat().every(({ at }) => Math.abs(at[0] - x) > 1.6 || Math.abs(at[2] - z) > 3));
+
+  log.fleet.length = 0;
+  const mirrors = [{}, {}];
+  outdoor.update(frame.outdoor, camera, mirrors);
+  assert.equal(log.rearViews, mirrors);
+  assert.deepEqual(parked(), first, 'a mirror does not create a second fleet or re-roll its paint');
+
+  const at = (actor, i) => ({ ...actor, x: first[i][2], z: -first[i][4] });
+  log.fleet.length = 0;
+  const inside = update({ player: at(car, 0), city: { ...activity, pedestrians: [at(walker, 1)],
+    traffic: [{ ...traffic[0], car: at(car, 2) }] } });
+  for (const [, id] of first.slice(0, 3)) assert.ok(parked().every(args => args[1] !== id));
+  assert.ok(inside.outdoor.traffic[0].draws.every(d => outdoor.replaces(d)));
+  assert.equal(outdoor.diagnostics().automobiles, 1);
+  assert.equal(outdoor.diagnostics().parkedAutomobiles, parked().length);
+
+  log.paint = false;
+  update({});
+  assert.equal(outdoor.diagnostics().parkedAutomobiles, 0, 'only accepted fleet instances count');
+  log.paint = true;
+  outdoor.setQuality(false);
+  assert.equal(outdoor.diagnostics().parkedAutomobiles, 0);
+  await new Promise(setImmediate);
+  log.fleet.length = 0;
+  update({});
+  assert.deepEqual(parked(), first);
+  outdoor.update(null);
+  assert.equal(outdoor.diagnostics().parkedAutomobiles, 0);
 });

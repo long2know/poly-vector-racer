@@ -32,6 +32,9 @@ test('Outdoor restores the pinned release with only the Racer script and lock', 
   };
   const credits = await readFile(join(stage, 'CREDITS.txt'), 'utf8');
   assert.match(credits, /CC0 MakeHuman HM08/);
+  assert.match(credits, /kloofendal_48d_partly_cloudy_puresky/);
+  assert.match(credits, /pino\.webp: Jebulon/);
+  assert.match(credits, /Lock Nine.*concrete\.webp/);
   assert.match(credits, /Copyright \(c\) 2020 Microsoft/);
   assert.match(credits, /three\.js authors/);
   assert.ok(credits.includes(`THREE.JS ${pin.three}`));
@@ -46,7 +49,8 @@ test('Outdoor restores the pinned release with only the Racer script and lock', 
   await checkStage();
   const engine = await import(pathToFileURL(join(stage, 'outdoor.js')));
   assert.equal(engine.engineRevision, pin.revision);
-  assert.equal(typeof engine.createWebGL, 'function');
+  for (const key of ['createWebGL', 'loadOutdoorAssets', 'applyOutdoorGround', 'nursery'])
+    assert.equal(typeof engine[key], 'function', `staged module must export ${key}`);
 
   // Repack the actual release for offline mutations; only the test copy of the archive pin changes.
   const payload = join(cwd, 'release');

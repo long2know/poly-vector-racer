@@ -1,4 +1,5 @@
 import { random } from './math.js';
+import { meridianCurbs } from './meridian-curbs.js';
 
 const rearAxle = 1.3, rearTrack = 1.8; // GameSimulation.WheelForward / WheelRight
 // The car's physical footprint is 2.1 × 4 m; the roof reaches the top of the COM ± .65 m chassis band.
@@ -50,6 +51,8 @@ function contains(points, x, z) {
 
 function cityDomain(world) {
   const strips = grid(), walls = grid(), segments = [];
+  const { rows, reserved } = meridianCurbs(world), parking = grid();
+  for (const row of rows) for (const car of row.cars) parking.add(car, car.x, -car.z);
   function addStrips(items, walk) {
     for (const item of items) for (let i = 1; i < item.points.length; i++) {
       const a = item.points[i - 1], b = item.points[i];
@@ -121,18 +124,27 @@ function cityDomain(world) {
       }
       for (let along = 3 + 5 * r(); along < s.length - 3; along += 4 + 4 * r()) {
         const p = point(along, side * (s.half + s.sidewalk + .08));
-        if (blocked(p.x, p.z, p.y) || pavement(p.x, p.z) !== undefined) continue;
+        if (blocked(p.x, p.z, p.y) || pavement(p.x, p.z) !== undefined || reserved(p.x, -p.z, .58)) continue;
         anchors.push({ x: p.x, z: -p.z, nx: side * s.dz, nz: side * s.dx, seed: Math.floor(r() * 2 ** 32) });
       }
       for (let along = 7 + 24 * r(); along < s.length - 5; along += 20 + 18 * r()) {
         const p = point(along, side * (s.half + s.sidewalk + 1.25));
-        if (blocked(p.x, p.z, p.y) || pavement(p.x, p.z) !== undefined ||
+        if (blocked(p.x, p.z, p.y) || pavement(p.x, p.z) !== undefined || reserved(p.x, -p.z, .55) ||
             plants.at(p.x, p.z).length >= maxPlantsPerCell) continue;
         plants.add({ ...p, size: .78 + .65 * r() }, p.x, p.z);
       }
     }
   }
-  return { pavement, heightAt, blocked, sources, anchors, plants };
+  return { pavement, heightAt, blocked, sources, anchors, plants, parking };
+}
+
+// Off-street ground remains explorable. Only the decorative car yields if
+// a live vehicle, walker or the trailing camera actually enters its bay.
+function occupied({ x, z }, frame, eye) {
+  if (d2(x, z, frame.player.x, -frame.player.z) < 5 ** 2 || d2(x, z, eye.x, eye.z) < 3 ** 2) return true;
+  for (const { actor: { car } } of frame.traffic) if (d2(x, z, car.x, -car.z) < 5 ** 2) return true;
+  for (const { walker } of frame.pedestrians) if (d2(x, z, walker.x, -walker.z) < 3 ** 2) return true;
+  return false;
 }
 
 function tyreGround(domain, car) {
@@ -201,7 +213,7 @@ function release(group, materials = true) {
   for (const m of finishes) m.dispose();
 }
 
-export function createCityOutdoor(GE, { studio, root, high, lighting }) {
+export function createCityOutdoor(GE, { studio, root, high, lighting, assets }) {
   let world, domain, previous, lastTyre, reduced = false, disposed = false;
   const branch = new GE.Group();
   branch.name = 'Meridian / outdoor';
@@ -223,7 +235,7 @@ export function createCityOutdoor(GE, { studio, root, high, lighting }) {
   const dressingCells = new Map(), maxFigures = 21;
   let anchorX = Infinity, anchorZ = Infinity, litter, weeds, weatherTime, weatherDirty = true;
   let figures, fleet, figureError, fleetError, fleetPending = false;
-  let figureCount = 0, fleetCount = 0;
+  let figureCount = 0, fleetCount = 0, parkedCount = 0, nearbyParking = empty;
   const stone = GE.DressingBatch && new GE.MeshStandardMaterial({ name: 'Meridian / planter stone',
     color: 0x6d6a59, roughness: .94 });
 
@@ -240,7 +252,7 @@ export function createCityOutdoor(GE, { studio, root, high, lighting }) {
     const yieldFrame = globalThis.requestAnimationFrame &&
       (() => new Promise(resolve => globalThis.requestAnimationFrame(resolve)));
     try {
-      const result = await GE.buildOutdoorAutomobiles({ ...studio, root: fleetRoot, high: detail }, yieldFrame);
+      const result = await GE.buildOutdoorAutomobiles({ ...studio, root: fleetRoot, high: detail }, yieldFrame, assets);
       if (disposed || high !== detail) result.dispose();
       else {
         fleet = result;
@@ -258,10 +270,14 @@ export function createCityOutdoor(GE, { studio, root, high, lighting }) {
   function clearDressing() {
     for (const group of dressingCells.values()) release(group, false);
     dressingCells.clear();
+    nearbyParking = empty;
   }
 
   function refreshDressing(x, z) {
     anchorX = x; anchorZ = z;
+    // Include the chase camera offset and the distance to the next refresh.
+    nearbyParking = domain.parking.near(x, z, high ? 210 : 157).flatMap(cell => cell.items)
+      .sort((a, b) => d2(a.x, -a.z, x, z) - d2(b.x, -b.z, x, z));
     if (!stone) return;
     const cells = domain.plants.near(x, z, high ? 88 : 62)
       .sort((a, b) => d2(a.x, a.z, x, z) - d2(b.x, b.z, x, z)).slice(0, high ? 9 : 5);
@@ -298,10 +314,10 @@ export function createCityOutdoor(GE, { studio, root, high, lighting }) {
     weatherDirty = false;
   }
 
-  function drawLife(frame, camera) {
+  function drawLife(frame, camera, rearViews) {
     const submitted = [];
     figureRoot.visible = fleetRoot.visible = false;
-    figureCount = fleetCount = 0;
+    figureCount = fleetCount = parkedCount = 0;
     const eye = { x: frame.eye[0], y: frame.eye[1], z: -frame.eye[2] };
     const canPeople = figures && !figureError, canCars = fleet && camera && !fleetError;
     try {
@@ -323,7 +339,8 @@ export function createCityOutdoor(GE, { studio, root, high, lighting }) {
     } catch (error) { figureError = String(error); figureCount = 0; }
     submitted.length = 0;
     try {
-      if (canCars) fleet.begin(camera, high ? 185 : 132, frame.seconds);
+      const range = high ? 185 : 132;
+      if (canCars) fleet.begin(camera, range, frame.seconds, rearViews);
       for (const { actor, matrix, draws } of frame.traffic) {
         const car = actor.car, m = motion(trafficHistory, actor.id, car, frame.seconds, false);
         const kind = kinds[actor.style] ?? 'hatch', model = GE.automobileSize?.[kind];
@@ -337,11 +354,19 @@ export function createCityOutdoor(GE, { studio, root, high, lighting }) {
         fleetCount++;
       }
       if (canCars) {
+        // Native submissions always have priority. Undefined travel selects
+        // the engine's unoccupied, unlit parking pose and its tyre footprint.
+        for (const spot of nearbyParking) {
+          if (parkedCount >= (high ? 30 : 18)) break;
+          const { kind, id, x, y, z, yaw } = spot;
+          if (!GE.automobileSize?.[kind] || d2(x, z, eye.x, eye.z) > range * range || occupied(spot, frame, eye)) continue;
+          if (Number.isFinite(fleet.place(kind, id, x, y, z, yaw, 0, 0, undefined))) parkedCount++;
+        }
         fleet.finish();
         fleetRoot.visible = true;
         for (const draw of submitted) replaced.add(draw);
       }
-    } catch (error) { fleetError = String(error); fleetCount = 0; }
+    } catch (error) { fleetError = String(error); fleetCount = parkedCount = 0; }
     trim(walkingHistory, frame.pedestrians, ({ walker }) => walker.id);
     trim(trafficHistory, frame.traffic, ({ actor }) => actor.id);
   }
@@ -358,7 +383,7 @@ export function createCityOutdoor(GE, { studio, root, high, lighting }) {
   }
 
   return {
-    update(frame, camera) {
+    update(frame, camera, rearViews) {
       replaced.clear();
       if (disposed) return;
       branch.visible = !!frame;
@@ -368,7 +393,7 @@ export function createCityOutdoor(GE, { studio, root, high, lighting }) {
           disposeWeather();
           weatherDirty = true;
         }
-        figureCount = fleetCount = 0;
+        figureCount = fleetCount = parkedCount = 0;
         return;
       }
       const freshWorld = world !== frame.world, seconds = frame.seconds;
@@ -403,7 +428,7 @@ export function createCityOutdoor(GE, { studio, root, high, lighting }) {
         litter?.(p.x, floor ?? p.y - rideHeight, -p.z, weatherTime);
         weeds?.(p.x, -p.z, weatherTime);
       }
-      drawLife(frame, camera);
+      drawLife(frame, camera, rearViews);
     },
     renderReflections(renderer, scene, frame) {
       if (!high || !frame || !fleetRoot.visible || !fleet?.probe) return;
@@ -420,7 +445,7 @@ export function createCityOutdoor(GE, { studio, root, high, lighting }) {
       fleet?.dispose();
       fleet = fleetError = undefined;
       fleetRoot.visible = false;
-      fleetCount = 0;
+      fleetCount = parkedCount = 0;
       void loadFleet();
     },
     dispose() {
@@ -429,6 +454,8 @@ export function createCityOutdoor(GE, { studio, root, high, lighting }) {
       replaced.clear();
       clear();
       disposeWeather();
+      world = domain = undefined;
+      figureCount = fleetCount = parkedCount = 0;
       if (figures) { figures.dispose(); figureRoot.removeFromParent(); }
       if (fleet || fleetPending) { fleet?.dispose(); fleetRoot.removeFromParent(); }
       stone?.dispose();
@@ -453,7 +480,7 @@ export function createCityOutdoor(GE, { studio, root, high, lighting }) {
         tyreMarks: instances('/ rubber'), tyreMist: instances('/ tyre mist'),
         debris: litterParts.reduce((sum, mesh) => sum + mesh.count, 0), debrisSample: debrisPose ? Array.from(debrisPose.slice(12, 15)) : null,
         foliage, foliageWind,
-        dressingBlocks: dressingCells.size, pedestrians: figureCount, automobiles: fleetCount,
+        dressingBlocks: dressingCells.size, pedestrians: figureCount, automobiles: fleetCount, parkedAutomobiles: parkedCount,
         reflectionActive: active && high && fleetRoot.visible && fleet?.probe?.uniforms.flankOrigin.value.w > 0,
         replacedDraws: replaced.size, fleetPending, figureError, fleetError };
     },
