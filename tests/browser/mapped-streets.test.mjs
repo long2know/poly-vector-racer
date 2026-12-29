@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import test from 'node:test';
 import { createDriveDetail } from '../../src/StuntRacer.Browser/wwwroot/engine/drive-detail.js';
-import { Geometry, surfaceFinish } from '../../src/StuntRacer.Browser/wwwroot/engine/graphics.js';
+import { Geometry, Graphics, surfaceFinish } from '../../src/StuntRacer.Browser/wwwroot/engine/graphics.js';
 import { pose } from '../../src/StuntRacer.Browser/wwwroot/engine/math.js';
 import { RacerOutdoorMeshes } from '../../src/StuntRacer.Browser/wwwroot/engine/racer-outdoor-meshes.js';
+import { indexAtlasFeatures, makeAtlasFeatures } from '../../src/StuntRacer.Browser/wwwroot/world-atlas-geometry.js';
 import { prepareWorldBuildings } from '../../src/StuntRacer.Browser/wwwroot/world-flight-scene.js';
 import { emitGroundDetails, indexGroundRoads, VisibleSidewalks } from '../../src/StuntRacer.Browser/wwwroot/world-ground-roads.js';
 import { makeElevationMesh, terrainTileSpan } from '../../src/StuntRacer.Browser/wwwroot/world-terrain.js';
@@ -62,6 +63,8 @@ test('mapped wall families fit native elevations; street and façade stamps reba
     [[5, 13.6, 'levels', ring(30)], [10, 54.4, 'levels', ring(90)]], { sample: () => 5 }).mesh);
   const road = new Geometry();
   road.quad([10, 6, 10], [10, 6, 18], [124, 6, 18], [124, 6, 10], [.39, .40, .37], 8);
+  road.quad([10, 6, 96], [10, 6, 116], [124, 6, 116], [124, 6, 96], [.72, .61, .43], 6);
+  road.quad([10, 40, 160], [10, 40, 180], [124, 40, 180], [124, 40, 160], [.72, .61, .43], 9);
   const ground = makeElevationMesh({ level: 8, water: new Uint8Array(1089), heights: new Int16Array(1089) });
   const tile = { data: new ArrayBuffer(ground.vertices.length / 10 * 24), count: ground.vertices.length / 10 };
   const p = new Float32Array(tile.data), tags = new Uint8Array(tile.data);
@@ -88,6 +91,16 @@ test('mapped wall families fit native elevations; street and façade stamps reba
   const mask = shader.uniforms.racerBlocks.value, { width, data } = mask.image;
   const wall = data.findIndex((value, i) => i % 4 === 1 && value);
   assert.ok(wall > 0 && data.some((v, i) => i % 4 === 0 && v));
+  const cell = (x, z, c) => data[4 * (width / 2 + x + (width / 2 + z) * width) + c];
+  for (let x = 0; x < 8; x++) {
+    assert.ok(cell(x, 0, 0) || cell(x, 1, 0), 'no gaps along a single clipped street');
+    assert.ok(cell(x, 6, 3) || cell(x, 7, 3), 'the highway gets a verge, not local street density');
+    assert.equal(cell(x, 10, 3), 0, 'a bridge must not paint a strip on the ground below');
+  }
+  assert.ok(cell(10, 4, 2) && !cell(10, 4, 1), 'the tower projects shade beyond its footprint');
+  const pavement = { uniforms: {}, vertexShader: '', fragmentShader: '' };
+  meshes.records.get(street).instances[0].solid.material[0].onBeforeCompile(pavement);
+  assert.equal(pavement.uniforms.racerBlocks.value, mask, 'the street and ground share projected shade');
   const version = mask.version;
   show(0, [city]);
   assert.equal(mask.version, version, 'stable poses must not upload the map again');
@@ -95,4 +108,41 @@ test('mapped wall families fit native elevations; street and façade stamps reba
   assert.ok(data[wall - width] && !data[wall], 'a 2,048 m shift moves the receiver by a quarter map');
   show(2048, []);
   assert.equal(shader.uniforms.racerBuilt.value, 0, 'no settlement without a visible mapped district');
+});
+
+test('Atlas draped vegetation and asphalt use grounded finishes without recolouring tree solids or the chart', staged, t => {
+  function finish(work) {
+    let step;
+    do step = work.next(); while (!step.done);
+    return step.value;
+  }
+  const tile = { x: 0, z: 0, step: 32, water: new Uint8Array(1089), heights: new Int16Array(1089) };
+  const part = finish(indexAtlasFeatures({ x: 0, z: 0, span: 1024, rows: [
+    ['landuse', 'park', null, 'osm', [[32, 32], [32, 95], [99, 95], [99, 32]]],
+    ['road', 'motorway', null, 'osm', [[21, 128], [180, 128]]],
+  ] }));
+  const page = finish(makeAtlasFeatures(tile, [part]));
+  const store = { meshSources: new Map(), meshes: new Set(), meshBytes: 0,
+    gl: new Proxy({}, { get: () => () => ({}) }), makeNativeCurrent() {} };
+  const upload = geometry => Graphics.prototype.mesh.call(store, geometry, true);
+  const overlay = upload(page), trees = new Geometry();
+  trees.triangle([1, 0, 1], [3, 8, 1], [4, 0, 4], [.1, .3, .1], 0);
+  const draws = [{ mesh: overlay, shadow: false }, { mesh: upload(trees), atlasScenery: true, shadow: false }];
+  const grass = new GE.Texture(), meshes = new RacerOutdoorMeshes(GE, new GE.Group(),
+    mesh => store.meshSources.get(mesh), { capabilities: { getMaxAnisotropy: () => 4 } },
+    { bind() {} }, true, { grass });
+  t.after(() => { meshes.dispose(); grass.dispose(); });
+  const show = mapRoads => meshes.update(draws, null, { world: { atlas: {} } }, { materialOrigin: [0, 0], mapRoads }, 0);
+  show(false);
+  const { materials, instances, geometry } = meshes.records.get(overlay), { solid } = instances[0];
+  const road = materials.indexOf(6), park = materials.indexOf(0), turf = solid.material[park];
+  assert.equal(turf.map, grass);
+  assert.equal(meshes.records.get(draws[1].mesh).instances[0].solid.material[0].map, null);
+  const base = new GE.Color().fromBufferAttribute(geometry.attributes.color, geometry.groups[road].start)
+    .multiply(solid.material[road].color).toArray();
+  assert.ok(base.every(v => v > .07 && v < .18), 'the aerial highway must not retain its bright beige chart tint');
+  show(true);
+  assert.equal(solid.geometry, geometry);
+  assert.equal(solid.material[park], turf);
+  assert.ok(solid.material[road].color.b > solid.material[road].color.r);
 });

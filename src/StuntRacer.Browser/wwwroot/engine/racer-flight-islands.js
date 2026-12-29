@@ -1,4 +1,5 @@
 import { clamp, mix, random } from './math.js';
+import { carveCliffs } from './racer-flight-cliffs.js';
 import { dressDistrict } from './racer-flight-districts.js';
 
 const { abs, cos, min, max, sin, PI } = Math;
@@ -10,7 +11,7 @@ function sheet(GE, parent, name, material, translucent = false) {
   return {
     grid(columns, rows, vertex) {
       for (let i = 0; i <= rows; i++) for (let j = 0; j <= columns; j++) {
-        const [x, y, z, a, b, tint, alpha] = vertex(j / columns, i / rows, i);
+        const [x, y, z, a, b, tint, alpha] = vertex(j / columns, i / rows, i, j);
         const n = xyz.length / 3;
         xyz.push(x, y, -z);
         uv.push(a, b);
@@ -99,35 +100,37 @@ function pasture(GE, group, island, material, mesa) {
   };
 }
 
-function coast(GE, group, island, base, mesa, m, stones, rng, shade) {
+function coast(GE, group, island, base, mesa, m, stones, rng, foliage) {
   const { width, length, height } = island, relief = height - base;
-  const walls = sheet(GE, group, 'rock strata', m.rock);
+  const steep = mesa || relief >= 24;
+  const walls = sheet(GE, group, 'rock strata', steep ? m.cliff : m.rock);
+  if (steep) {
+    const scrub = instances(GE, group, 'cliff scrub', foliage.crown, foliage.leaves);
+    carveCliffs(GE, island, base, mesa, walls, stones, scrub);
+    scrub.finish();
+    if (mesa) return walls.finish();
+  }
   const breakers = sheet(GE, group, 'shoals and breakers', m.surf, true);
-  const steep = relief >= 24;
-  const layers = steep ? [[0, 0x41463e], [.19, 0x746f5d], [.32, 0x988369], [.37, 0x746955],
-    [.58, 0x655c4e], [.72, 0x9f8464], [.77, 0x80644d], [.94, 0xb69a79], [1, 0x67634e]] :
-    [[0, 0x324344], [.36, 0x726e63], [.78, 0x91846e], [1, 0x717155]];
+  const layers = [[0, 0x324344], [.36, 0x726e63], [.78, 0x91846e], [1, 0x717155]];
   const wash = [[0, 0x2b5e59, .9], [.055, 0xe3ffff, .96], [.093, 0x82cfbd, .86],
     [.32, 0x36afa7, .71], [.49, 0x5ac5b3, .73], [.52, 0xecffff, .86], [.549, 0x4bb6ad, .61],
     [.76, 0x168f9d, .48], [1, 0x267e97, 0]];
   const ink = new GE.Color(), lichen = new GE.Color(0x505736);
   for (const side of sides) for (const north of [false, true]) {
     const span = north ? width : length, edge = (north ? length : width) / 2;
-    const count = Math.ceil(span / (mesa ? 3.6 : steep ? 13 : 18));
+    const count = Math.ceil(span / (steep ? 13 : 18));
     const at = (u, d) => north ? [(u - .5) * (span + 2 * d), side * (edge + d)] :
       [side * (edge + d), (u - .5) * (span + 2 * d)];
-    const phase = rng() * 91, ledge = min(40, relief * (mesa ? .34 : .68));
+    const phase = rng() * 91, ledge = min(40, relief * .68);
     const ribs = Array.from({ length: count + 1 }, (_, i) => {
       const a = i * span / count, fade = min(1, i / 4, (count - i) / 4);
       const furrow = fade * (.32 * sin(a * .085 + phase) + .23 * cos(.218 * a) + .42 * (rng() - .5));
       const seam = fade * (sin(.034 * a + phase) + .27 * sin(.112 * a) + .35 * furrow);
       return { furrow, seam, fade };
     });
-    // Keep the lip on the actual deck. Undercut the softer beds and let
-    // talus collect in fans below the buttresses, not in horizontal stripes.
-    walls.grid(count, layers.length - 1, (u, v, i) => {
+    if (!steep) walls.grid(count, layers.length - 1, (u, v, i, j) => {
       const [t, tint] = layers[i], along = span * u;
-      const { furrow, seam, fade } = ribs[Math.round(u * count)];
+      const { furrow, seam, fade } = ribs[j];
       const y = base + relief * (t + .094 * seam * sin(t * PI));
       const talus = max(0, 1 - t * (2.7 + seam));
       const d = ledge * ((1 - t) ** .56 * (.65 + .78 * furrow + .13 * cos(24 * t)) + .64 * talus);
@@ -136,51 +139,25 @@ function coast(GE, group, island, base, mesa, m, stones, rng, shade) {
       ink.multiplyScalar(.86 + .37 * furrow + .3 * rng() * fade);
       return [x, y, z, (along + y * .13) / 14, y / 14, ink];
     });
-    if (!mesa) breakers.grid(count, wash.length - 1, (u, v, i) => {
+    breakers.grid(count, wash.length - 1, (u, v, i, j) => {
       const [t, color, opacity] = wash[i], a = span * u;
-      const { fade, furrow } = ribs[Math.round(u * count)];
+      const { fade, furrow } = ribs[j];
       const swell = .49 * sin(.009 * a + phase) + .17 * cos(.027 * a) + .06 * furrow;
       const reach = (width > 1800 ? 193 : 83) * (1 + fade * swell);
       const [x, z] = at(u, .67 * ledge + t * reach);
       const foam = i === 5 ? clamp(.24 + .42 * cos(.052 * a + phase) + .21 * furrow, .04, .59) : 1;
       return [x, base + .035, z, u, v, ink.setHex(color), opacity * foam * (.66 + .34 * rng())];
     });
-    for (let i = 0; i < count; i += mesa ? 3 : 4) {
+    for (let i = 0; i < count; i += 4) {
       const u = min(1, (i + rng()) / count);
-      const { furrow, seam } = ribs[i];
+      const { furrow } = ribs[i];
       const spur = clamp(.53 + .47 * sin(u * span * .019 + phase) + .35 * furrow, 0, 1);
-      if (steep) {
-        // Twisted, tapering rock spines. Each has its own crown and
-        // bedding; a single extruded wall reads as a crate from the air.
-        const r = (mesa ? 11 : 15) * (.71 + rng());
-        const h = relief * clamp(.74 + .27 * furrow + .13 * seam + .21 * rng(), .31, .994);
-        const [cx, cz] = at(u, .24 * ledge);
-        const slices = [0, .18, .44, .72, .89, .97, 1];
-        const prism = Array.from({ length: 7 }, () => .74 + .44 * rng());
-        const shelves = slices.map(() => .83 + .33 * rng());
-        walls.grid(7, slices.length - 1, (a, v, j) => {
-          const t = slices[j], phi = a * PI * 2 + .31 * t + i;
-          const n = prism[Math.round(a * 7) % 7];
-          const radius = r * n * (1 - .59 * t + .69 * (1 - t) ** 4) * (t === 1 ? 0 : shelves[j]);
-          const x = cx + cos(phi) * radius + t * r * furrow;
-          const z = cz + sin(phi) * radius + t * r * .4 * seam;
-          const y = base + h * (t + .079 * sin(t * PI) * cos(phi - i));
-          ink.setHex(layers[j === 6 ? 8 : j + 1][1]).multiplyScalar((.7 + .39 * rng()) * n);
-          return [x, y, z, (a * r * 6 + y * .18) / 12, y / 12, ink];
-        });
-        if (spur > .31 || u < .12 || u > .89) {
-          const [x, z] = at(u, -r * (.24 + rng()));
-          const h = r * (.13 + .47 * rng());
-          stones.add(x, height - h * .21, z, r, h, r * .89, 0x897862, rng() * PI);
-          shade(x, z, r * 1.45);
-        }
-      }
-      if (spur < .22 && !mesa) continue;
-      const n = (mesa ? 4 : 2) + Math.round(3 * spur);
+      if (spur < .22) continue;
+      const n = 2 + Math.round(3 * spur);
       for (let k = 0; k < n; k++) {
         const r = (2 + (1 - k / n) * (steep ? 16 : 21)) * (.65 + rng() * .58);
         const h = min(relief * .42, r * (.34 + rng() * .56));
-        const reach = mesa ? 32 : steep ? 44 : 14 + spur * 67;
+        const reach = steep ? 44 : 14 + spur * 67;
         const [x, z] = at(u + (rng() - .5) * 2.9 / count, ledge + k / n * reach * (.44 + .56 * spur));
         stones.add(x, base + .05 * h, z, r, h, r * .68, rng() < .5 ? 0x746d5e : 0x484b46, rng() * PI);
       }
@@ -314,6 +291,7 @@ export function buildFlightIslands(GE, world, lots, assets) {
     turf: solid({ vertexColors: true, map: assets?.grass ?? null,
       color: assets?.grass ? new GE.Color(3.43, 3.29, 10.8) : 0xffffff }),
     rock: solid({ vertexColors: true, map: assets?.gravel ?? null, side: GE.DoubleSide, flatShading: true }),
+    cliff: solid({ vertexColors: true, map: assets?.gravel ?? null }),
     boulder: solid({ map: assets?.gravel ?? null, flatShading: true }),
     road: solid({ vertexColors: true, map: assets?.gravel ?? null }),
     surf: new GE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false,
@@ -324,6 +302,7 @@ export function buildFlightIslands(GE, world, lots, assets) {
   response.repeat.set(5, 5);
   GE.applyOutdoorResponse(m.turf, response, weather, .37);
   GE.applyOutdoorResponse(m.rock, response, weather, .82);
+  GE.applyOutdoorResponse(m.cliff, response, weather, .97);
   GE.applyOutdoorResponse(m.boulder, response, weather, .65);
   GE.applyOutdoorResponse(m.road, response, weather, .29);
   const cube = new GE.BoxGeometry(), rock = new GE.SphereGeometry(1, 5, 3);
@@ -357,7 +336,7 @@ export function buildFlightIslands(GE, world, lots, assets) {
       crops: sheet(GE, parent, 'cultivated fields', m.turf),
     };
     const shade = pasture(GE, parent, island, m.turf, mesa);
-    coast(GE, parent, island, base, mesa, m, stock.stones, rng, shade);
+    coast(GE, parent, island, base, mesa, m, stock.stones, rng, foliage);
     const sites = lots.filter(lot => lot.island === island).map(lot =>
       ({ ...lot, x: lot.x - island.centerX, z: lot.z - island.centerZ }));
     const plan = dressDistrict(GE, island, sites, kind, { ...stock, shade, sea: world.seaHeight }, rng);

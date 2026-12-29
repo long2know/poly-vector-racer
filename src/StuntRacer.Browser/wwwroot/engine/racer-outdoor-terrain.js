@@ -5,40 +5,42 @@ const terrain = `
   vec3 survey = inverseTransformDirection(normalize(vNormal), viewMatrix);
   float gradient = length(survey.xz);
   float crest = clamp(vElevation.y, -.5, .5);
+  float footprint = length(fwidth(p));
+  float detail = 1. - smoothstep(.8, 14., footprint);
   vec4 divide = texture2D(racerBands, mat2(3., 2., -2., 3.) * p / 65536.);
   vec4 fold = texture2D(racerBands, mat2(9., -14., 14., 9.) * p / 65536. + .095 * divide.bg);
   vec4 stand = texture2D(racerBands, mat2(14., 5., -5., 14.) * p / 16384. + .074 * fold.gr);
   vec4 grit = texture2D(racerBands, mat2(15., -11., 11., 15.) * p / 2048. + .097 * stand.gb);
   vec4 tuft = texture2D(racerBands, mat2(16., 9., -9., 16.) * p / 512. + .085 * grit.gr);
 
-  // Preserve the native latitude/altitude biomes. Break up the treeline
-  // with slope, drainage, outcrops and the smaller stand and scree scales.
+  // Let the surveyed folds, aspect and drainage read at altitude. A canopy
+  // smaller than a pixel should not colour a mountainside like a clearing.
   float green = smoothstep(.025, .109, diffuseColor.g - .5 * (diffuseColor.r + diffuseColor.b));
-  float exposure = .23 * crest + .17 * dot(survey.xz, lightDirection.xz);
-  float dry = dot(divide.gr, vec2(.18, .12)) + dot(fold.rg, vec2(.21, .13))
-    + dot(stand.grb, vec3(.14, .09, .08)) + .05 * grit.r + exposure;
+  float exposure = .23 * crest + .24 * dot(survey.xz, lightDirection.xz);
+  float dry = .50 + exposure + dot(divide.rg - .5, vec2(.18, .14))
+    + dot(fold.rg - .5, vec2(.16, .09)) + (.06 + .10 * detail) * (stand.r - .5)
+    + detail * (.085 * (stand.g - .5) + .042 * (grit.g - .5));
   float upland = smoothstep(180., 875., vElevation.z);
-  float wood = 1. - smoothstep(.432, .647, dry + .105 * (grit.g - .5) - .067 * upland);
-  float sunBleach = smoothstep(.43, .77, dry + .18 * (stand.a - .5));
-  vec3 heath = mix(vec3(.056, .104, .048), vec3(.111, .117, .062), sunBleach);
-  vec3 forest = mix(vec3(.019, .048, .034), vec3(.051, .087, .047), stand.g);
+  float wood = 1. - smoothstep(.38, .71, dry - .064 * upland);
+  float sunBleach = smoothstep(.43, .78, dry + .08 * (stand.a - .5));
+  vec3 heath = mix(vec3(.054, .104, .054), vec3(.117, .123, .067), sunBleach);
+  vec3 forest = mix(vec3(.019, .049, .039), vec3(.042, .082, .053), .64 * fold.g + .36 * stand.g);
   vec3 floorColor = mix(heath, forest, wood);
-  float soil = smoothstep(.61, .83, .68 * dry + .32 * stand.r + .19 * gradient);
-  floorColor = mix(floorColor, vec3(.15, .104, .057), soil);
+  float soil = smoothstep(.655, .91, dry + .08 * (stand.r - .5) + .16 * gradient);
+  floorColor = mix(floorColor, vec3(.137, .105, .068), soil);
   floorColor *= mix(vec3(1.), diffuseColor.rgb * vec3(4.4, 2.95, 4.55), .35);
-  floorColor *= .49 + dot(vec4(stand.ba, grit.gb), vec4(.33, .28, .26, .15));
+  floorColor *= 1. + (.34 + .66 * detail) * dot(vec4(stand.ba, grit.gb) - .5, vec4(.22, .19, .21, .15));
   vec4 bedding = texture2D(racerBands, mat2(7., 12., -5., 17.) * p / 8192.
     + vec2(.00038, .00071) * vElevation.z + .083 * fold.gb);
-  float rock = smoothstep(.31, .63, gradient + .40 * (1. - green)
-    + .24 * crest + .31 * (stand.b - .5) + .17 * (grit.g - .5));
-  float vein = smoothstep(.25, .71, dot(bedding.gba, vec3(.43, .30, .12)) + .15 * stand.b);
-  vec3 shale = mix(vec3(.066, .077, .086), vec3(.172, .165, .149), vein);
-  shale *= .62 + .24 * stand.a + .24 * grit.b + .28 * fold.a;
+  float rock = smoothstep(.30, .66, gradient + .38 * (1. - green)
+    + .22 * crest + (.13 + .11 * detail) * (stand.b - .5) + .11 * (grit.g - .5));
+  float vein = smoothstep(.23, .76, dot(bedding.rgb, vec3(.33, .38, .18)) + .11 * stand.b);
+  vec3 shale = mix(vec3(.073, .085, .092), vec3(.164, .158, .147), vein);
+  shale *= 1. + .19 * (fold.a - .5) + detail * (.21 * (stand.a - .5) + .19 * (grit.b - .5));
   float ice = smoothstep(.48, .76, diffuseColor.b + .28 * (fold.a - .5)
     + .25 * (stand.g - .5) - .24 * gradient);
   vec3 land = mix(mix(floorColor, shale, rock), vec3(.59, .68, .75) * (.85 + .30 * stand.g), ice);
-  land *= 1. + .45 * crest + .37 * (tuft.g - .5);
-  float footprint = length(fwidth(p));
+  land *= 1. + .43 * crest + .29 * detail * (tuft.g - .5);
   vec2 blade = mat2(131., -91., 91., 131.) * p / 1024. + .21 * tuft.rb;
   vec3 grass = texture2D(map, blade).rgb * vec3(3.9, 3.74, 14.5);
   land *= mix(vec3(1.), clamp(grass, .38, 1.7), .62 * (1. - smoothstep(.05, .83, footprint)));
@@ -71,7 +73,7 @@ const relief = `
   float area = dx.x * dy.y - dx.y * dy.x;
   vec2 slope = (dFdx(bump) * vec2(dy.y, -dy.x) + dFdy(bump) * vec2(-dx.y, dx.x))
     * sign(area) / max(1e-6, abs(area));
-  slope *= inversesqrt(1. + 12. * dot(slope, slope));
+  slope *= (.28 + .72 * detail) * inversesqrt(1. + 12. * dot(slope, slope));
   vec3 landNormal = normalize(survey + vec3(-slope.x, 0., slope.y) * (1. - .57 * ice));
   vec2 swell = .074 * (wind.gb - .5) + .036 * (grit.br - .5);
   vec3 seaNormal = mat3(viewMatrix) * vec3(swell.x, 1., swell.y)

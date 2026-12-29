@@ -24,15 +24,21 @@ function build(t, islands, runway) {
 test('relief breaks up the cliff faces below the original mesa lip and leaves the beacon clear', staged, t => {
   const strip = rect(-490, -3840, 70, 1150, 26);
   const mesa = rect(-105, -3310, 275, 280, 145, .12);
-  const art = build(t, [rect(-180, -3950, 1150, 1700, 26), mesa], strip);
+  const host = rect(-180, -3950, 1150, 1700, 26), art = build(t, [host, mesa], strip);
   const summit = art.group.children[1];
   const walls = summit.getObjectByName('Flight / rock strata').geometry.attributes.position;
+  const p = new GE.Vector3();
   let buttress = false;
   for (let i = 0; i < walls.count; i++) {
     const y = walls.getY(i);
     const offset = Math.max(Math.abs(walls.getX(i)) - mesa.width / 2, Math.abs(walls.getZ(i)) - mesa.length / 2);
     assert.ok(y >= strip.height && y <= mesa.height);
     if (y === mesa.height) assert.equal(offset, 0, 'raised lip missed the contact rectangle');
+    if (y === host.height) {
+      p.fromBufferAttribute(walls, i).applyMatrix4(summit.matrixWorld);
+      assert.ok(Math.abs(p.x - host.centerX) <= host.width / 2 && Math.abs(-p.z - host.centerZ) <= host.length / 2,
+        'talus hangs beyond Coppercloud’s coast');
+    }
     if (y > 60 && offset > 20) buttress = true;
   }
   assert.ok(buttress, 'expected substantial relief above the talus');
@@ -45,6 +51,44 @@ test('relief breaks up the cliff faces below the original mesa lip and leaves th
       assert.ok(Math.hypot(matrix.elements[12], matrix.elements[14]) > 35, `${o.name} crowded the beacon`);
     }
   });
+});
+
+test('Signal Mesa approach has textured shelves and scrub rooted in the actual rock face', staged, t => {
+  const mesa = rect(-105, -3310, 275, 280, 145, .12);
+  const art = build(t, [rect(-180, -3950, 1150, 1700, 26), mesa], rect(-490, -3840, 70, 1150, 26));
+  const summit = art.group.children[1], cliff = summit.getObjectByName('Flight / rock strata');
+  const { index, attributes: { position, uv } } = cliff.geometry;
+  let tallest = 0, shelves = 0;
+  for (let i = 0; i < index.count; i++) {
+    const a = index.getX(i), b = index.getX(i % 3 === 2 ? i - 2 : i + 1);
+    const z = position.getZ(a), y = position.getY(a);
+    if (z < mesa.length / 2 || y < 50 || y > 135) continue;
+    const rise = Math.abs(position.getY(b) - y), run = Math.abs(position.getZ(b) - z);
+    tallest = Math.max(tallest, rise);
+    if (run < 5 || rise > run * .5) continue;
+    const travel = Math.hypot(uv.getX(a) - uv.getX(b), uv.getY(a) - uv.getY(b));
+    assert.ok(travel > run / 100, 'texture stretched across a nearly horizontal ledge');
+    shelves++;
+  }
+  assert.ok(tallest < 12, `unbroken ${tallest.toFixed(1)} m vertical panel on approach`);
+  assert.ok(shelves > 25, 'missing broad ledges below the rim');
+  assert.equal(cliff.material.flatShading, false);
+
+  const scrub = summit.getObjectByName('Flight / cliff scrub'), matrix = new GE.Matrix4();
+  const direction = new GE.Vector3(0, -1, 0), samples = new Set();
+  for (let i = 0; i < scrub.count; i++) {
+    scrub.getMatrixAt(i, matrix);
+    const root = new GE.Vector3().setFromMatrixPosition(matrix), h = matrix.elements[5];
+    if (root.z < mesa.length / 2 || root.y < 45 || root.y > 135) continue;
+    const cell = `${Math.floor(root.x / 60)}/${Math.floor(root.y / 30)}`;
+    if (samples.has(cell)) continue;
+    samples.add(cell);
+    const origin = root.applyMatrix4(scrub.matrixWorld), hits = [];
+    origin.y += h * .4;
+    cliff.raycast({ ray: { origin, direction }, near: 0, far: h * .45 }, hits);
+    assert.ok(hits.length, `floating or buried scrub at ${cell}`);
+  }
+  assert.ok(samples.size >= 6, 'scrub missing from the approach face');
 });
 
 test('Bay breakwaters remain below the deck; farm roads and fields stay clear of the landing strip', staged, t => {

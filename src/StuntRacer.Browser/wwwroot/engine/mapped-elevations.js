@@ -2,8 +2,8 @@
 // triangles. Keep the surveyed outline; all relief below is material detail.
 const lowRise = [0, 2, 3, 3], tower = [2, 1, 0, 1];
 const roofs = [
-  [.31, .32, .32], [.92, .90, .81], [.59, .61, .60], [.40, .43, .47],
-  [1.13, 1.12, 1.04], [.60, .57, .51], [.28, .31, .33], [.85, .59, .43],
+  [.28, .29, .29], [.92, .90, .81], [.67, .65, .57], [.40, .46, .51],
+  [1.22, 1.19, 1.09], [.66, .55, .44], [.32, .37, .36], [.86, .51, .34],
 ];
 
 export function wallCourse(top, base) {
@@ -46,11 +46,16 @@ const cladding = `
 
 const roofing = `
   vec2 metre = elevation.xy;
-  vec2 course = metre / (elevation.z == 7. ? vec2(3., .6) : vec2(5.7, 2.1));
+  float finish = floor(elevation.z + .5);
+  bool folded = finish == 3. || finish == 7.;
+  bool gravel = finish == 2. || finish == 6.;
+  vec2 course = metre / (folded ? vec2(9., .67) : vec2(7.2, 1.85));
   vec2 seam = abs(fract(course) - .5);
   vec2 px = max(vec2(.002), fwidth(course));
   vec2 joint = (1. - smoothstep(vec2(.004), px + .018, seam)) * (1. - smoothstep(.2, .84, px));
-  diffuseColor.rgb *= 1. - .28 * max(joint.x, joint.y);
+  vec3 age = texture2D(strata, metre / vec2(86., 57.)).rgb - .5;
+  float lap = gravel ? 0. : folded ? .33 * joint.y : .19 * max(joint.x, joint.y);
+  diffuseColor.rgb *= 1. - lap + dot(age, gravel ? vec3(.13, .17, .32) : vec3(.17, .10, .07));
 `;
 
 export function applyBuildingFinish(material, roof) {

@@ -2,15 +2,19 @@ import { applyLandscape, facadeSheet, shadeElevationTile } from './racer-outdoor
 import { applyBuildingFinish, roofCourse, wallCourse } from './mapped-elevations.js';
 import { createMappedFrontages } from './mapped-frontages.js';
 import { applyElevation } from './racer-outdoor-terrain.js';
+import { shadeDeck, unfoldDeck } from './racer-deck.js';
 
 const mapPalette = [0x2b7acc, 0xf09638, 0xd4dbca];
 const mapRoad = id => (id & 15) >= 6 && (id & 15) <= 11;
+// The source ribbons are coloured for a chart. Bring each class (and
+// its bridge) into the same linear albedo range as the driveable streets.
+const pavementGain = [[.19, .245, .345], [.225, .265, .34], [.30, .315, .34]];
 
 function groundProfile(id, role) {
   if (role === 'elevation') return role;
   const legacy = id & 15, finish = id >> 4;
   if (legacy === 1 || legacy === 12 || mapRoad(id)) return 'asphalt';
-  if (legacy === 3 || finish === 1) return 'grass';
+  if (legacy === 3 || finish === 1 || (role === 'atlas' && id === 0)) return 'grass';
   if (legacy === 13 || (id === 0 && role === 'road')) return 'marking';
   if (finish === 6 || finish === 3 || legacy === 14 || legacy === 15 || (id === 0 && role === 'land')) return 'concrete';
 }
@@ -136,7 +140,7 @@ function convertGeometry(GE, data, count, role, water) {
     }
   }
   const wet = groups.get(5) ?? 0;
-  if (compact && role === 'mapped' && (groups.get(16) ?? 0) + wet === count) {
+  if (compact && (role === 'mapped' || role === 'atlas') && (groups.get(16) ?? 0) + wet === count) {
     const grid = count === 32 * 32 * 6 && floats[8] > 0 && floats[12] === floats[8];
     const seam = count <= 32 * 6 && normal.every((v, i) => i % 3 !== 1 || v === 0);
     const end = starts.get(5) ?? 0;
@@ -212,8 +216,9 @@ export class RacerOutdoorMeshes {
 
   material(id, side, opacity, glazing, role) {
     const mapped = this.mapRoads && mapRoad(id);
-    const ground = mapped ? null : groundProfile(id, role);
-    const key = `${id}/${side}/${glazing}/${ground ?? ''}`;
+    const deck = role === 'deck' && (id === 0 || id === 1);
+    const ground = mapped ? null : groundProfile(id, deck ? 'road' : role);
+    const key = `${id}/${side}/${glazing}/${ground ?? ''}${deck ? '/deck' : ''}`;
     const cached = opacity === 1 && this.materials.get(key);
     if (cached) return cached;
     const GE = this.GE, legacy = id & 15, finish = id >> 4;
@@ -238,8 +243,10 @@ export class RacerOutdoorMeshes {
       let roughness = .86, metalness = 0;
       if (ground === 'asphalt') {
         roughness = .79; profile = 'concrete'; strength = .57;
+        if (mapRoad(id)) common.color = new GE.Color(...pavementGain[(legacy - 6) % 3]);
       } else if (ground === 'grass' || ground === 'elevation') {
         common.map = this.assets.grass;
+        if (role === 'atlas' && id === 0) common.color = new GE.Color(.68, .66, .80);
         roughness = .93;
       } else if (ground === 'marking') {
         roughness = .72; profile = 'paint'; strength = .30;
@@ -268,7 +275,8 @@ export class RacerOutdoorMeshes {
       const planar = ground === 'grass' || legacy === 5;
       if (planar) applyLandscape(material, this.response('weather'), legacy === 5);
       else if (ground) GE.applyOutdoorGround(material, this.assets, ground);
-      if (ground || planar) anchorSurface(material, this.origin, planar);
+      if (deck) shadeDeck(material, this.deckSpace, id === 1);
+      else if (ground || planar) anchorSurface(material, this.origin, planar);
     }
     if (id === 32 || id === 34 || id === 48) {
       applyBuildingFinish(material, id === 48);
@@ -280,6 +288,12 @@ export class RacerOutdoorMeshes {
 
   update(draws, outdoor, frame, camera, seconds) {
     const GE = this.GE;
+    if (frame?.track?.isSpatial) {
+      const model = frame.vehicle?.body?.model;
+      this.deckSpace ??= { value: new GE.Matrix4() };
+      if (model) this.deckSpace.value.fromArray(model).invert();
+      else this.deckSpace.value.makeScale(0, 0, 0);
+    }
     const origin = camera?.materialOrigin;
     this.origin.value.set((origin?.[0] ?? 0) % 65536, (origin?.[1] ?? 0) % 65536);
     this.mapRoads = Boolean(camera?.mapRoads);
@@ -292,9 +306,13 @@ export class RacerOutdoorMeshes {
       if (!record) {
         const source = this.sourceFor(mesh);
         if (!source) throw new Error('Outdoor received a draw without a live Racer mesh.');
-        const role = mesh === frame?.road ? 'road' : mesh === frame?.land ? 'land' : origin ? 'mapped' : null;
+        // Only compact Atlas feature pages drape parks, woodland and rail
+        // ballast as material zero. Trees and aircraft use zero for solids.
+        const atlas = frame?.world?.atlas && source instanceof ArrayBuffer && !draw.atlasScenery;
+        const role = mesh === frame?.road ? 'road' : mesh === frame?.land ? 'land' : atlas ? 'atlas' : origin ? 'mapped' : null;
         const water = mesh.count === 32 * 32 * 6 ? frame?.terrain?.visible?.find(tile => tile.mesh === mesh)?.water : null;
         record = convertGeometry(GE, source, mesh.count, role, water);
+        if (frame?.track?.isSpatial && (role === 'road' || face) && unfoldDeck(record, frame.track)) record.role = 'deck';
         this.records.set(mesh, record);
       }
       const side = face === 'front' ? GE.FrontSide : face === 'back' ? GE.BackSide : GE.DoubleSide;
@@ -361,7 +379,7 @@ export class RacerOutdoorMeshes {
       solid.visible = false;
       if (glass) glass.visible = false;
     }
-    this.frontages?.update(this.records, frame, this.anisotropy);
+    this.frontages?.update(this.records, frame);
     this.textures.get('tile')?.offset.set(seconds * .037 % 1, seconds * .061 % 1);
     return shadowChanged;
   }
