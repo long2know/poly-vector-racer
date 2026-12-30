@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import test from 'node:test';
 import { planOriginalFlight } from '../../src/StuntRacer.Browser/wwwroot/engine/racer-flight-original.js';
+import { buildOriginalStructures } from '../../src/StuntRacer.Browser/wwwroot/engine/racer-flight-original-structures.js';
 import { buildOriginalTerrain } from '../../src/StuntRacer.Browser/wwwroot/engine/racer-flight-original-terrain.js';
 
 const release = new URL('../../src/StuntRacer.Browser/wwwroot/engine/game-engine/outdoor.js', import.meta.url);
@@ -32,6 +33,46 @@ test('Original shores share the fitted bridge shoulders, not a straight bounding
     assert.ok(Math.abs(route.at(-1).x - end[0]) > 90, 'fixture must exercise the curved part beyond the native span');
     for (const { x, z, a, r } of route) for (const side of [-1.3, 1.3])
       assert.ok(plan.isReserved(x - Math.sin(a) * side * r, z + Math.cos(a) * side * r), 'unprotected bridge shoulder');
+  }
+});
+
+test('the suspension bridge receives one wet, feathered tide instead of a second dark deck shadow', staged, t => {
+  const { bridge, plan: { world } } = harbor();
+  for (const mesh of world.sourceWorld.objects)
+    mesh.vertices.push({ x: bridge, y: 166, z: mesh.vertices[0].z * .43 });
+  const { plan } = planOriginalFlight(world);
+  const art = buildOriginalStructures(GE, plan);
+  const lighting = GE.createOutdoorLighting(new GE.Scene(), { shadowMap: {} }, { high: true });
+  t.after(() => { lighting.dispose(); art.dispose(); });
+  lighting.bind(art.group);
+  const tide = art.group.getObjectByName('Flight / harbor current');
+  assert.ok(tide.material.transparent && !tide.material.depthWrite, 'must preserve native water depth');
+  const { position, normal, color } = tide.geometry.attributes;
+  let dry = 0, wet = 0, feather = 0;
+  for (let i = 0; i < position.count; i++) {
+    const x = position.getX(i), z = -position.getZ(i), alpha = color.getW(i);
+    if (!plan.isWater(x, z)) {
+      assert.equal(alpha, 0, 'channel wash on a dry approach');
+      dry++;
+    } else if (alpha > 0) {
+      assert.ok(normal.getY(i) > .99 && position.getY(i) > .008, 'receiver must face up above the native water');
+      if (alpha < .9) feather++;
+      wet++;
+    }
+  }
+  assert.ok(dry && wet && feather, 'fixture must cover both banks and the fading outer current');
+  const hits = [], ray = { origin: new GE.Vector3(bridge + 39.6, 1, -27.86), direction: new GE.Vector3(0, -1, 0) };
+  tide.raycast({ ray, near: 0, far: 1 }, hits);
+  assert.ok(hits.length, 'projected midspan missed the current');
+  hits.length = 0;
+  art.group.getObjectByName('Flight / harbor shade').raycast({ ray, near: 0, far: 1 }, hits);
+  assert.equal(hits.length, 0, 'old straight shadow still overlays the tide');
+  const shader = { uniforms: {}, vertexShader: '', fragmentShader: '' };
+  tide.material.onBeforeCompile(shader);
+  const camera = new GE.PerspectiveCamera(), target = new GE.Vector3();
+  for (const seconds of [1, 2.5, 2.5]) {
+    lighting.update(camera, target, 10000, seconds);
+    assert.equal(shader.uniforms.weatherTime.value, seconds, 'current must follow the shared simulation clock');
   }
 });
 

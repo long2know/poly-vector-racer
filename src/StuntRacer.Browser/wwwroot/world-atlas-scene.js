@@ -161,6 +161,10 @@ export class WorldAtlasScene extends FlightScene {
       for (let i = 0; i < overlay.meshes.length; i++) {
         const mesh = overlay.meshes[i];
         const draw = { mesh, model, shadow: false };
+        if (pages && overlay.lanes?.length && i < overlay.roadMeshes) {
+          draw.lanes = overlay.lanes;
+          draw.laneStart = i * uploadFloats / 10;
+        }
         draws.push(draw);
         // The final line page can also contain the beginning of a building.
         if (detail && i >= overlay.roadMeshes - 1) blocks.push(draw);
@@ -433,7 +437,7 @@ export class WorldAtlasScene extends FlightScene {
     if (!job) return;
     job.built ??= budget.advance(job.work, 240, 1.2);
     if (!job.built) return;
-    const { record, parts, meshes } = job, { vertices, lineFloats, buildings, streets } = job.built;
+    const { record, parts, meshes } = job, { vertices, lineFloats, buildings, streets, lanes } = job.built;
     if (job.uploadedFloats < vertices.length) {
       const end = Math.min(vertices.length, job.uploadedFloats + uploadFloats);
       const mesh = budget.upload(this.graphics, { vertices: vertices.subarray(job.uploadedFloats, end) });
@@ -446,7 +450,7 @@ export class WorldAtlasScene extends FlightScene {
     const previous = this.overlays.get(record);
     if (previous) this.retired.push(...previous.meshes);
     this.overlays.set(record, { parts, meshes, roadMeshes: Math.ceil(lineFloats / uploadFloats),
-      buildings, streets, sampleBounds: job.sampleBounds });
+      buildings, streets, lanes, sampleBounds: job.sampleBounds });
     this.overlayJob = null;
   }
 

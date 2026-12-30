@@ -314,8 +314,9 @@ export class WorldScenery {
     });
     frame.landmarkAnchors = this.appendLandmarks(frame.draws, x, z, origin, Math.min(landmarkRange, far));
     const woodland = !ground && frame.outdoor?.flight && this.graphics.requestedStyle !== 'polygonal' && new Map();
-    frame.draws.unshift(...tiles.map(({ mesh, offset, shadow, tile, step, forestTile }) => {
+    frame.draws.unshift(...tiles.map(({ mesh, offset, shadow, tile, step, forestTile, lanes }) => {
       const draw = { mesh, model: pose(sub(offset, origin)), shadow };
+      if (woodland && lanes?.length) draw.lanes = lanes;
       if (woodland && tile && step <= 128) {
         // The adapter consumes the visible cut, never a pending child or
         // simulation sample. WFT1 addresses are tile numbers, Atlas uses metres.

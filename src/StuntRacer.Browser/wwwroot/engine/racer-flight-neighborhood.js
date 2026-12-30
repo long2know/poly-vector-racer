@@ -2,6 +2,7 @@ import { atlasHash, atlasPattern } from '../world-atlas-scenery.js';
 import { drape, drawLine, dryCrown, sampleAtlasTile, scenerySites } from '../world-atlas-geometry.js';
 import { facadeSheet } from './racer-outdoor-surfaces.js';
 import { applyBuildingFinish } from './mapped-elevations.js';
+import { applyFlightLanes } from './racer-outdoor-terrain.js';
 
 // Keep only a perpendicular entrance onto an emitted surface street.
 // Never connect two fragments or invent a road from a point or label.
@@ -24,7 +25,7 @@ function parcel(site, tile, region, tropical) {
   const { gx, gz } = site, seed = atlasHash(gx, gz, 581), age = atlasHash(gx, gz, 912);
   const inner = (site.town ?? 0) > .46 || region.forest?.cities.some(c => (site.x - c.x) ** 2 + (site.z - c.z) ** 2 < 2400 ** 2);
   const block = atlasPattern(site.x, site.z, 256);
-  if (region.forest && block < .47 || !inner && block < .32) return;
+  if (region.forest && block < .47 || !inner && block < (tropical ? .23 : .32)) return;
   const wide = inner && age < .67 || tropical && seed < .42;
   const radius = Math.min(site.room - .8, (wide ? 11 : 8) + 4 * seed);
   let w = .76 * radius, d = .62 * radius;
@@ -39,14 +40,19 @@ function parcel(site, tile, region, tropical) {
   }
   const top = Math.max(...cuts), bottom = Math.min(...cuts) - 1;
   if (top - bottom > 7 || top > 3000 || region.forest && bottom < 2) return;
-  const flat = wide ? age < .39 : age < .13;
-  const floors = flat ? 3 + Math.floor(seed * (inner ? 4 : 2)) : 2 + Math.floor(seed * 1.7);
+  const flat = wide ? age < (tropical ? .24 : .39) : age < .13;
+  const floors = flat ? 3 + Math.floor(seed * (inner ? 4 : 2)) : 2 + Math.floor(seed * (tropical ? 2.6 : 1.7));
   const roof = top + floors * 3.35;
-  const apron = Math.min(run, w + 1.7), throat = flat ? apron * .84 : 2.65;
+  const apron = Math.min(run, w + 3), throat = flat ? Math.min(w, apron * .9) : 2.65;
   const drive = [corner(-throat, -gap), corner(throat, -gap), corner(w, -d + .2), corner(-w, -d + .2)];
   const walk = [corner(-apron, -gap - .15), corner(apron, -gap - .15),
-    corner(apron, -gap + 2.2), corner(-apron, -gap + 2.2)];
-  return { x, z, w, d, u, v, side, gap, top: roof, bottom, flat, seed, age, drive, walk };
+    corner(apron, -gap + 2.6), corner(-apron, -gap + 2.6)];
+  const bays = [];
+  if (flat && gap - d > 10 && throat > 5) for (const s of [-4.2, -1.4, 1.4, 4.2]) {
+    const front = -gap + 3;
+    bays.push([corner(s, front), corner(s + .23, front), corner(s + .23, front + 5), corner(s, front + 5)]);
+  }
+  return { x, z, w, d, u, v, side, gap, top: roof, bottom, flat, seed, age, drive, walk, bays };
 }
 
 export function* planNeighborhood(lots, tile, region, tropical, sites, grid) {
@@ -96,16 +102,18 @@ export function neighborhoodKit(GE) {
   const caps = new GE.MeshStandardMaterial({ roughness: .66, metalness: .08 });
   const shade = new GE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false });
   const paving = new GE.MeshStandardMaterial({ vertexColors: true, roughness: .92 });
+  const local = new GE.MeshStandardMaterial({ vertexColors: true, roughness: .84 });
+  applyFlightLanes(local, 2);
   const chart = new GE.MeshBasicMaterial({ color: 0xd4dbca, toneMapped: false });
-  return { body, hip, wall, roof, caps, shade, paving, chart, dispose() {
-    for (const item of [body, hip, map, wall, roof, caps, shade, paving, chart]) item.dispose();
+  return { body, hip, wall, roof, caps, shade, paving, local, chart, dispose() {
+    for (const item of [body, hip, map, wall, roof, caps, shade, paving, local, chart]) item.dispose();
   } };
 }
 
-export function pavementBatch(GE, shadow = false) {
-  const xyz = [], colours = [], indices = [], corners = new Map();
+export function pavementBatch(GE, shadow = false, road = false) {
+  const xyz = [], colours = [], indices = [], uv = [], corners = new Map();
   return {
-    corners,
+    corners, lanes: road ? [] : null,
     floatCount: 0,
     triangle(a, b, c, tone) {
       this.floatCount += 30;
@@ -115,17 +123,22 @@ export function pavementBatch(GE, shadow = false) {
           corners.set(key, xyz.length / 3);
           xyz.push(x, y, -z);
           if (shadow) colours.push(.009, .018, .025, tone(x, z));
-          else if (Array.isArray(tone)) colours.push(.076, .082, .088);
+          else if (road) {
+            const lane = this.lanes.at(-1), dx = x - lane.x, dz = z - lane.z;
+            uv.push((dz * lane.u - dx * lane.v) / lane.width, lane.along + dx * lane.u + dz * lane.v);
+            colours.push(.063, .067, .069);
+          }
           else colours.push(tone.r, tone.g, tone.b);
         }
         indices.push(corners.get(key));
       }
     },
-    bytes: () => xyz.length * (shadow ? 4 : 8) + colours.length * 4 + indices.length * 2,
+    bytes: () => xyz.length * (shadow ? 4 : 8) + (colours.length + uv.length) * 4 + indices.length * 2,
     mesh(material, name) {
       const geometry = new GE.BufferGeometry();
       geometry.setAttribute('position', new GE.Float32BufferAttribute(xyz, 3));
       geometry.setAttribute('color', new GE.Float32BufferAttribute(colours, shadow ? 4 : 3));
+      if (road) geometry.setAttribute('uv', new GE.Float32BufferAttribute(uv, 2));
       geometry.setIndex(indices);
       if (!shadow) geometry.computeVertexNormals();
       const mesh = new GE.Mesh(geometry, material);
@@ -137,10 +150,10 @@ export function pavementBatch(GE, shadow = false) {
 
 // The bounded native survey prioritizes expressways. Recover only local
 // OSM ways it did not submit, using the same cuts, heights and wet mask.
-export function* minorStreet(batch, tile, part, entry) {
+export function* minorStreet(batch, tile, part, entry, resume) {
   if (batch.floatCount >= 30 * 560) return;
   const added = new Map();
-  yield* drawLine(batch, tile, part, entry, null, 30 * 560, 2, added);
+  yield* drawLine(batch, tile, part, entry, null, 30 * 560, 2, added, resume);
   return added.get(entry);
 }
 
@@ -161,7 +174,7 @@ export function* buildNeighborhood(GE, kit, page, lots, tropical, streets) {
   const { group, tile } = page;
   const streetBytes = streets.bytes();
   if (streetBytes) {
-    page.minor = streets.mesh(kit.paving, 'Flight / local streets');
+    page.minor = streets.mesh(kit.local, 'Flight / local streets');
     group.add(page.minor);
   }
   if (!lots.length) return streetBytes;
@@ -174,8 +187,8 @@ export function* buildNeighborhood(GE, kit, page, lots, tropical, streets) {
   group.add(walls, roofs, caps);
   const pavement = pavementBatch(GE), shade = pavementBatch(GE, true);
   const matrix = new GE.Matrix4(), size = new GE.Vector3(), tint = new GE.Color();
-  const stucco = tropical ? [0xffdfba, 0xffceb4, 0xffeed1, 0xf5dcad] : [0xbbaca0, 0xc7b4a0, 0xb6bfc5, 0xefdbbd];
-  const tileColours = tropical ? [0xad5130, 0xcf7142, 0x9f553b, 0xd18249] : [0x495364, 0x726057, 0x637170, 0x824e42];
+  const stucco = tropical ? [0xffdfba, 0xf8b48c, 0xffeed1, 0xe5b272] : [0xbbaca0, 0xc7b4a0, 0xb6bfc5, 0xefdbbd];
+  const tileColours = tropical ? [0xc75730, 0xde8248, 0xa74432, 0xd17340] : [0x495364, 0x726057, 0x637170, 0x824e42];
   const concrete = tropical ? [0xd7cab6, 0xb5ada4, 0xc1b598] : [0x7a8184, 0xb6aea0, 0x989b98];
   for (let i = 0; i < lots.length; i++) {
     if (streetBytes + pavement.bytes() + shade.bytes() + 228 * lots.length > 122000) {
@@ -183,7 +196,7 @@ export function* buildNeighborhood(GE, kit, page, lots, tropical, streets) {
       break;
     }
     yield;
-    const { x, z, w, d, u, v, top, bottom, flat, seed, age, drive, walk } = lots[i];
+    const { x, z, w, d, u, v, top, bottom, flat, seed, age, drive, walk, bays } = lots[i];
     const yaw = Math.atan2(v, u), h = top - bottom;
     walls.setMatrixAt(i, matrix.makeRotationY(yaw).scale(size.set(w * 2, h, d * 2)).setPosition(x, bottom + h / 2, -z));
     walls.setColorAt(i, tint.setHex(stucco[Math.floor(seed * stucco.length)]).multiplyScalar(1.52));
@@ -199,6 +212,7 @@ export function* buildNeighborhood(GE, kit, page, lots, tropical, streets) {
     yield* drape(pavement, tile, drive, .12, tint.setHex(flat ? 0x797979 : 0xa69c8c), 0, Infinity);
     pavement.corners.clear();
     yield* drape(pavement, tile, walk, .17, tint.setHex(tropical ? 0xcbb69f : 0xb8b5ab), 0, Infinity);
+    for (const line of bays) yield* drape(pavement, tile, line, .20, tint.setHex(0xe5e1cf), 0, Infinity);
     yield* contact(shade, tile, lots[i]);
   }
   const walks = pavement.mesh(kit.paving, 'Flight / forecourts');

@@ -440,7 +440,7 @@ function join(before, after, direction, width) {
   return [n[0] * length, n[1] * length];
 }
 
-export function* drawLine(mesh, tile, part, line, exclusions, limit, tier, streets) {
+export function* drawLine(mesh, tile, part, line, exclusions, limit, tier, streets, resume) {
   const { chunk, bounds } = part, { path } = line;
   const [rawWidth, rawLift, material, colour] = line.style;
   const coarse = tier < 2;
@@ -451,10 +451,14 @@ export function* drawLine(mesh, tile, part, line, exclusions, limit, tier, stree
   const [w, s, e, n] = toLocal(bounds, tile), span = tile.step * cells;
   const localBox = [Math.max(0, w), Math.max(0, s), Math.min(span, e), Math.min(span, n)];
   if (exclusions?.some(([w, s, e, n]) => w <= localBox[0] && s <= localBox[1] && e >= localBox[2] && n >= localBox[3])) return;
+  let station = 0;
   for (let i = 1; i < path.length && mesh.floatCount < limit; i++) {
     yield;
     const a = path[i - 1], b = path[i], dir = unit(a, b);
     if (!dir) continue;
+    const along = station;
+    station += (b[0] - a[0]) * dir[0] + (b[1] - a[1]) * dir[1];
+    if (resume && i < resume.segment) continue;
     const p = toGround(a, chunk, tile), q = toGround(b, chunk, tile);
     const pPad = i === 1 && onBoundary(a) ? width * 2 : 0, qPad = i === path.length - 1 && onBoundary(b) ? width * 2 : 0;
     const pa = join(unit(path[i - 2], a), dir, dir, width), pb = join(dir, unit(b, path[i + 1]), dir, width);
@@ -465,11 +469,33 @@ export function* drawLine(mesh, tile, part, line, exclusions, limit, tier, stree
     if (quad.length < 3) continue;
     const polygons = exclusions?.length ? yield* outsidePatches(quad, exclusions) : [quad];
     const first = mesh.floatCount;
-    for (const polygon of polygons) yield* drape(mesh, tile, polygon, lift, colour, material, limit);
+    // Retain the source direction across every clipped facet. No extra
+    // native vertices or independent paint meshes are needed.
+    const course = mesh.lanes && line.kind === 'road' &&
+      { start: first / 10, x: p[0], z: p[1], u: dir[0], v: dir[1], width, along };
+    if (course) {
+      // A shared miter has two local station projections. Keep the
+      // supplemental indexed mesh identical to the native triangle soup.
+      mesh.corners?.clear();
+      mesh.lanes.push(course);
+    }
+    // A survey page may end halfway through a clipped bend. Reuse the
+    // identical drape and continue immediately after its final triangle.
+    let skip = i === resume?.segment ? resume.triangles : 0;
+    const target = skip ? {
+      get floatCount() { return mesh.floatCount; },
+      triangle(...args) { if (skip) skip--; else mesh.triangle(...args); },
+    } : mesh;
+    for (const polygon of polygons) yield* drape(target, tile, polygon, lift, colour, material, limit);
+    if (course) {
+      if (mesh.floatCount === first) mesh.lanes.pop();
+      else course.end = mesh.floatCount / 10;
+    }
     if (streets && mesh.floatCount > first) {
       let drawn = streets.get(line);
       if (!drawn) streets.set(line, drawn = new Set());
       if (mesh.floatCount < limit) drawn.add(i);
+      else drawn.resume = { segment: i, triangles: (mesh.floatCount - first) / 30 };
     }
   }
 }
@@ -595,8 +621,11 @@ export function* woodlandSites(tile, parts, outdoor) {
     }
     const width = (coarse ? Math.max(entry.style[0], Math.min(86, step * .037)) : entry.style[0]) * 1.8 + 1;
     let drawn = outdoor?.streets?.get(entry);
-    if (!drawn && outdoor?.minor && shift === 0 && !coarse && kind === 'road' && entry.source === 'osm' &&
-        entry.style[0] >= 2.7 && entry.style[0] <= 5) drawn = yield* outdoor.minor(part, entry);
+    if ((!drawn || drawn.resume) && outdoor?.minor && shift === 0 && !coarse && kind === 'road' && entry.source === 'osm' &&
+        entry.style[0] >= 2.7 && entry.style[0] <= 5) {
+      const extra = yield* outdoor.minor(part, entry, drawn?.resume);
+      if (extra) drawn = drawn ? new Set([...drawn, ...extra]) : extra;
+    }
     for (let i = 1; i < path.length; i++) {
       yield;
       const [a, b] = path[i - 1], [c, d] = path[i];
@@ -714,6 +743,7 @@ function* taggedBuildings(parts) {
 export function* makeAtlasFeatures(tile, parts, sampleAdjacent, collectStreets = false) {
   const mesh = new FeatureGeometry(), span = tile.step * cells, bounds = atlasBounds(tile.x, tile.z, span);
   const streets = collectStreets && tile.step <= 64 ? new Map() : null;
+  if (streets) mesh.lanes = [];
   const limit = atlasFeatureTriangles * 30, lineLimit = limit * .75;
   const layerMask = parts.reduce((mask, part) => mask | part.lineMask, 0), cuts = new Map();
   for (let tier = lineTiers - 1; tier >= 0; tier--) {
@@ -772,5 +802,5 @@ export function* makeAtlasFeatures(tile, parts, sampleAdjacent, collectStreets =
       }
     }
   }
-  return { vertices: mesh.data.subarray(0, mesh.floatCount), lineFloats, buildings, streets };
+  return { vertices: mesh.data.subarray(0, mesh.floatCount), lineFloats, buildings, streets, lanes: mesh.lanes };
 }

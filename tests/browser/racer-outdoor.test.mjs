@@ -9,7 +9,7 @@ import { ArcadeYardScene } from '../../src/StuntRacer.Browser/wwwroot/arcade-yar
 import { pose } from '../../src/StuntRacer.Browser/wwwroot/engine/math.js';
 import { prepareWorldBuildings } from '../../src/StuntRacer.Browser/wwwroot/world-flight-scene.js';
 import { makeElevationMesh, makeElevationSeam } from '../../src/StuntRacer.Browser/wwwroot/world-terrain.js';
-import { makeAtlasGround } from '../../src/StuntRacer.Browser/wwwroot/world-atlas-geometry.js';
+import { indexAtlasFeatures, makeAtlasFeatures, makeAtlasGround } from '../../src/StuntRacer.Browser/wwwroot/world-atlas-geometry.js';
 import { geographicCoordinates, sampleLandCover } from '../../src/StuntRacer.Browser/wwwroot/world-landcover.js';
 import { createFlightScenery } from '../../src/StuntRacer.Browser/wwwroot/engine/racer-flight-scenery.js';
 
@@ -210,6 +210,47 @@ test('map roads switch only route groups; compact geometry, moving water and evi
   assert.throws(() => prepare(draws), /without a live Racer mesh/);
 });
 
+test('flight paint follows road width and station through a clipped bend and page split, but never the map palette', staged, t => {
+  const { graphics, outdoor, prepare, shaders } = fixture(t);
+  const finish = work => {
+    let step;
+    do step = work.next(); while (!step.done);
+    return step.value;
+  };
+  const tile = { x: 0, z: 0, step: 32, heights: new Int16Array(1089).fill(30), water: new Uint8Array(1089) };
+  const part = finish(indexAtlasFeatures({ x: 0, z: 0, span: 1024, level: 5, rows: [
+    ['road', 'motorway', null, 'osm', [[64, 288], [320, 288], [320, 544]]],
+  ] }));
+  const { vertices, lanes } = finish(makeAtlasFeatures(tile, [part], undefined, true));
+  const cut = lanes[1].start + 3;
+  const draws = [0, cut].map((laneStart, i) => ({ lanes, laneStart, model: pose([0, 0, 0]),
+    mesh: graphics.mesh({ vertices: vertices.subarray(laneStart * 10, i ? vertices.length : cut * 10) }, true) }));
+  prepare(draws);
+  for (const { mesh, laneStart } of draws) {
+    const { uv, position } = outdoor.meshes.records.get(mesh).geometry.attributes;
+    let west = false, east = false;
+    for (let i = 0; i < position.count; i++) {
+      const x = position.getX(i), z = -position.getZ(i), bend = laneStart + i >= lanes[1].start;
+      assert.ok(Math.abs(uv.getX(i) - (bend ? 320 - x : z - 288) / 12) < .0001);
+      assert.ok(Math.abs(uv.getY(i) - (bend ? 256 + z - 288 : x - 64)) < .0001);
+      west ||= uv.getX(i) < -.99;
+      east ||= uv.getX(i) > .99;
+    }
+    assert.ok(west && east, 'the strip must reach both shoulders');
+  }
+  outdoor.renderer.compile(outdoor.world, outdoor.eye);
+  const vertex = shaders.find(s => s.stage === 'VERTEX_SHADER' && s.source.includes('flightLane = uv'));
+  assert.ok(vertex && vertex.source.indexOf('mapTransform * pavementMeters') < vertex.source.indexOf('mat2(mapTransform) * tile'));
+  assert.ok(shaders.some(s => s.stage === 'FRAGMENT_SHADER' && s.source.includes('laneDash') &&
+    s.source.includes('laneCurb') && s.source.includes('laneMedian') && s.source.includes('roadMineral')));
+  const road = outdoor.meshes.records.get(draws[0].mesh).instances[0].solid;
+  const pavement = road.material;
+  prepare(draws, { ...camera, mapRoads: true });
+  assert.ok(road.material[0].isMeshBasicMaterial && !road.material[0].vertexColors);
+  prepare(draws, { ...camera, materialOrigin: [0, 0] });
+  assert.equal(road.material, pavement);
+});
+
 test('WFT1 and Atlas grade the same shore through mixed facets, including both edges of a streamed tile', staged, t => {
   const { graphics, outdoor } = fixture(t);
   const water = Uint8Array.from({ length: 33 * 33 }, (_, i) => i < 16 * 33 ? 2 : 0);
@@ -278,9 +319,11 @@ test('Outdoor submits geographic cover at altitude and keeps the same dry/wet bo
   assert.deepEqual(rainier.uv.array, canyon.uv.array, 'or the shoreline and relief');
   outdoor.renderer.compile(outdoor.world, outdoor.eye);
   assert.ok(shaders.some(({ stage, source }) => stage === 'VERTEX_SHADER' && source.includes('position.y, landCover')));
-  assert.ok(shaders.some(({ stage, source }) => stage === 'FRAGMENT_SHADER' && source.includes('sandstone') &&
-    source.includes('vElevation.w') && source.includes('#define USE_LOGARITHMIC_DEPTH_BUFFER') &&
-    source.includes('paving, urban * weight')), 'the land-cover shader must still receive mapped frontage and yard shade');
+  const terrainShader = shaders.find(({ stage, source }) => stage === 'FRAGMENT_SHADER' && source.includes('sandstone'))?.source;
+  assert.ok(terrainShader?.includes('vElevation.w') && terrainShader.includes('#define USE_LOGARITHMIC_DEPTH_BUFFER'));
+  const paving = terrainShader.indexOf('paving, urban * weight');
+  assert.ok(paving > terrainShader.indexOf('vec3 beforeYards') && paving < terrainShader.indexOf('beforeYards, lawn'),
+    'the flight pass should retain grass between mapped paved yards, not overpaint the waterfront again');
   const rebased = graphics.mesh(geometry, true);
   outdoor.prepare([{ mesh: rebased, model: pose([886, 0, 81]) }], { ...camera, materialOrigin: [4096, -59392] },
     0, frame, 320, 180);

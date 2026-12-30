@@ -1,7 +1,7 @@
 import { applyLandscape, facadeSheet, shadeElevationTile } from './racer-outdoor-surfaces.js';
 import { applyBuildingFinish, roofCourse, wallCourse } from './mapped-elevations.js';
 import { createMappedFrontages } from './mapped-frontages.js';
-import { applyElevation } from './racer-outdoor-terrain.js';
+import { applyElevation, applyFlightLanes } from './racer-outdoor-terrain.js';
 import { shadeDeck, unfoldDeck } from './racer-deck.js';
 
 const mapPalette = [0x2b7acc, 0xf09638, 0xd4dbca];
@@ -47,7 +47,7 @@ function anchorSurface(material, origin, planar) {
   };
 }
 
-function convertGeometry(GE, data, count, role, water, coverAt, origin, model) {
+function convertGeometry(GE, data, count, role, water, coverAt, origin, { model, lanes, laneStart = 0 }) {
   count -= count % 3;
   const compact = data instanceof ArrayBuffer;
   const floats = compact ? new Float32Array(data) : data;
@@ -70,7 +70,7 @@ function convertGeometry(GE, data, count, role, water, coverAt, origin, model) {
   const position = attribute('position', 3), normal = attribute('normal', 3);
   const color = attribute('color', 3), uv = attribute('uv', 2);
   const courses = (groups.has(32) || groups.has(34) || groups.has(48)) && attribute('courseData', 3);
-  let roof;
+  let roof, cursor = 0;
   let start = 0, group = 0;
   for (const [material, length] of groups) {
     geometry.addGroup(start, length, group++);
@@ -79,6 +79,8 @@ function convertGeometry(GE, data, count, role, water, coverAt, origin, model) {
   }
   for (let i = 0; i < count; i += 3) {
     const material = materialAt(i), first = starts.get(material);
+    while (lanes && cursor < lanes.length && lanes[cursor].end <= laneStart + i) cursor++;
+    const strip = lanes?.[cursor];
     // Outdoor ground profiles measure cracks, grass clumps and pool swatches in metres.
     const ground = groundProfile(material, role), planar = ground === 'grass' || (material & 15) === 5;
     const period = ground ? 1 : (material >> 4) === 5 ? .65 : 2.4;
@@ -126,6 +128,10 @@ function convertGeometry(GE, data, count, role, water, coverAt, origin, model) {
         courses[k * 3 + 2] = top - y;
         uv[k * 2] = wall.phase + (x - wallX) * acrossX + (-z - wallZ) * acrossZ;
         uv[k * 2 + 1] = (y - top) / (8 * 3.5) + Math.floor(top % 8) / 8;
+      } else if (strip && strip.start <= laneStart + i && mapRoad(material)) {
+        const dx = x - strip.x, dz = -z - strip.z;
+        uv[k * 2] = (dz * strip.u - dx * strip.v) / strip.width;
+        uv[k * 2 + 1] = strip.along + dx * strip.u + dz * strip.v;
       } else if (planar) {
         uv[k * 2] = x;
         uv[k * 2 + 1] = -z;
@@ -229,11 +235,11 @@ export class RacerOutdoorMeshes {
     return this.textures.get(profile);
   }
 
-  material(id, side, opacity, glazing, role, landCover) {
+  material(id, side, opacity, glazing, role, landCover, laneDetail) {
     const mapped = this.mapRoads && mapRoad(id);
     const deck = role === 'deck' && (id === 0 || id === 1);
     const ground = mapped ? null : groundProfile(id, deck ? 'road' : role);
-    const key = `${id}/${side}/${glazing}/${ground ?? ''}${deck ? '/deck' : ''}${landCover ? '/flight' : ''}`;
+    const key = `${id}/${side}/${glazing}/${ground ?? ''}${deck ? '/deck' : ''}${landCover ? '/flight' : ''}${laneDetail ? '/lanes' : ''}`;
     const cached = opacity === 1 && this.materials.get(key);
     if (cached) return cached;
     const GE = this.GE, legacy = id & 15, finish = id >> 4;
@@ -292,6 +298,7 @@ export class RacerOutdoorMeshes {
       else if (ground) GE.applyOutdoorGround(material, this.assets, ground);
       if (deck) shadeDeck(material, this.deckSpace, id === 1);
       else if (ground || planar) anchorSurface(material, this.origin, planar);
+      if (laneDetail && !mapped) applyFlightLanes(material, (legacy - 6) % 3);
     }
     if (id === 32 || id === 34 || id === 48) {
       applyBuildingFinish(material, id === 48);
@@ -327,7 +334,7 @@ export class RacerOutdoorMeshes {
         const role = mesh === frame?.road ? 'road' : mesh === frame?.land ? 'land' : atlas ? 'atlas' : origin ? 'mapped' : null;
         const water = mesh.count === 32 * 32 * 6 ? frame?.terrain?.visible?.find(tile => tile.mesh === mesh)?.water : null;
         record = convertGeometry(GE, source, mesh.count, role, water,
-          origin && model && frame?.flight?.woodland?.coverAt, origin, model);
+          origin && model && frame?.flight?.woodland?.coverAt, origin, draw);
         if (frame?.track?.isSpatial && (role === 'road' || face) && unfoldDeck(record, frame.track)) record.role = 'deck';
         this.records.set(mesh, record);
       }
@@ -342,7 +349,8 @@ export class RacerOutdoorMeshes {
         variant = {
           transparent,
           solid: record.materials.map(id => glass(id) ? this.hidden :
-            this.material(id, side, opacity, false, record.role, Boolean(record.geometry.attributes.landCover))),
+            this.material(id, side, opacity, false, record.role, Boolean(record.geometry.attributes.landCover),
+              Boolean(draw.lanes?.length && mapRoad(id)))),
           glass: record.materials.some(glass)
             ? record.materials.map(id => glass(id) ? this.material(id, side, opacity, true) : this.hidden) : null,
         };

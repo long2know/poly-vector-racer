@@ -86,6 +86,7 @@ function* sow(page, region, coordinates, lots, roads) {
   page.tropical = Math.abs(lat) < 30;
   const cover = growth(lon, lat);
   const regional = region.forest;
+  const coastal = regional && water.some(Boolean);
   const cool = clamp((Math.abs(lat) - 23) / 25, 0, 1);
   const lush = clamp((cover - .29) * 2.1, 0, 1);
   const grove = yield* woodlandSites(tile, parts, {
@@ -93,7 +94,7 @@ function* sow(page, region, coordinates, lots, roads) {
     maxRise: regional ? 5 : 7,
     reserve: (sites, grid) => reserveGround(tile, parts, region, sites, grid, streets),
     streets, address,
-    minor: streets instanceof Map ? (part, entry) => minorStreet(roads, tile, part, entry) : null,
+    minor: streets instanceof Map ? (part, entry, resume) => minorStreet(roads, tile, part, entry, resume) : null,
     district: streets && (region.buildings?.length || parts.some(part => part.buildings.length)) ?
       (sites, grid) => planNeighborhood(lots, tile, region, page.tropical, sites, grid) : null,
     tree({ x, z, gx, gz, room, verge, town = 0 }, y, patch, forest, park) {
@@ -106,8 +107,9 @@ function* sow(page, region, coordinates, lots, roads) {
       // Town belts and open glades break up the broad regional wash. An
       // explicit park or forest takes precedence over the coarse raster.
       const stand = clamp(4.6 * (patch - .56 + lush * .17), 0, 1);
+      const shore = coastal && town > .12 ? clamp((65 - y) / 38, 0, 1) * (.31 + .73 * stand) : 0;
       const density = forest ? .61 + .39 * patch : park ? .18 + .79 * stand :
-        Math.max(verge ? .94 * clamp(2 * lush, 0, 1) : 0, (.025 + .95 * stand + .28 * town) * lush);
+        Math.max(shore, verge ? .94 * clamp(2 * lush, 0, 1) : 0, (.025 + .95 * stand + .28 * town) * lush);
       if (atlasHash(gx, gz, 9127) >= density) return;
       const needle = atlasHash(gx, gz, 737) < (.06 + .69 * cool + .18 * clamp(y / 1300, 0, 1)) * (1 - .71 * town);
       const height = Math.min((room ?? 18) * 2.2,
@@ -187,7 +189,7 @@ function* plant(GE, shape, page, trees, limit) {
 }
 
 function* buildPage(GE, shape, page, woodland, coordinates) {
-  const lots = [], roads = pavementBatch(GE), trees = yield* sow(page, woodland, coordinates, lots, roads);
+  const lots = [], roads = pavementBatch(GE, false, true), trees = yield* sow(page, woodland, coordinates, lots, roads);
   let capacity = maxTrees;
   if (lots.length || roads.floatCount) {
     const kit = shape.neighborhood ??= neighborhoodKit(GE);
@@ -229,6 +231,7 @@ export function createFlightWoodland(GE, root, lighting, assets, region) {
   return {
     update(woodland, eye, high, replaced) {
       woodland.coverAt = coverAt;
+      shadow.opacity = 1 - .56 * clamp((eye[1] - 950) / 2100, 0, 1);
       trees = closeTrees = draws = ready = homes = 0;
       const targets = [];
       for (const { tile, draw, native, streets } of woodland.pages) {
@@ -285,10 +288,10 @@ export function createFlightWoodland(GE, root, lighting, assets, region) {
         if (page.work) continue;
         ready++;
         page.group.position.set(model[12], model[13], -model[14]);
-        if (page.minor) page.minor.material = woodland.mapRoads ? shape.neighborhood.chart : shape.neighborhood.paving;
+        if (page.minor) page.minor.material = woodland.mapRoads ? shape.neighborhood.chart : shape.neighborhood.local;
         homes += page.lots ?? 0;
         if (!page.crowns) continue;
-        const density = (high ? 1 : .65) * clamp(1.5 - distance / (high ? 6200 : 4100), .12, 1);
+        const density = (high ? 1 : .65) * clamp(1.54 - distance / (high ? 5100 : 3600), .06, 1);
         page.shade.count = page.trunks.count = page.crowns.count = Math.ceil(page.crowns.instanceMatrix.count * density);
         page.trunks.visible = distance < (high ? 2150 : 1300);
         trees += page.crowns.count;

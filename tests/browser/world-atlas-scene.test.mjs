@@ -5,6 +5,8 @@ import { surfaceFinish } from '../../src/StuntRacer.Browser/wwwroot/engine/graph
 import { WorldAtlasScene } from '../../src/StuntRacer.Browser/wwwroot/world-atlas-scene.js';
 import { projectLandmarks } from '../../src/StuntRacer.Browser/wwwroot/flight-landmark-labels.js';
 import { createFlightScenery } from '../../src/StuntRacer.Browser/wwwroot/engine/racer-flight-scenery.js';
+import { drawLine, indexAtlasFeatures } from '../../src/StuntRacer.Browser/wwwroot/world-atlas-geometry.js';
+import { minorStreet, pavementBatch } from '../../src/StuntRacer.Browser/wwwroot/engine/racer-flight-neighborhood.js';
 
 const release = new URL('../../src/StuntRacer.Browser/wwwroot/engine/game-engine/outdoor.js', import.meta.url);
 const GE = existsSync(release) ? await import(release) : null;
@@ -525,7 +527,7 @@ test('street infill faces real roads with upward, facet-draped entries, glazing,
       if (mesh === roofs) continue;
       const center = a.add(b).add(c).multiplyScalar(1 / 3);
       const lift = center.y - faceHeight(ground, center.x, -center.z, 32);
-      assert.ok([.12, .17, .24].some(h => Math.abs(lift - h) < .0001), 'entrance crosses a terrain diagonal');
+      assert.ok([.12, .17, .20, .24].some(h => Math.abs(lift - h) < .0001), 'entrance crosses a terrain diagonal');
     }
     if (mesh === walks) for (let i = 0; i < position.count; i++) {
       assert.ok(normal.getY(i) > .95);
@@ -562,12 +564,14 @@ test('Outdoor shows omitted local survey lines once without changing the native 
   const ground = terrainDraws(before)[0].mesh;
   assert.ok(overlays(before).every(({ mesh }) => !mesh.vertices.some((v, i) => i % 10 === 9 && v === 8)));
   const road = root.getObjectByName('Flight / local streets');
-  const { position, normal } = road.geometry.attributes;
+  const { position, normal, uv } = road.geometry.attributes;
   assert.ok(position.count > 32 && road.geometry.index.count <= 560 * 3);
   for (let i = 0; i < position.count; i++) {
     const x = position.getX(i), z = -position.getZ(i);
     assert.ok(x >= 110 && x <= 29 * 32 && Math.abs(z - 754) < 3.81 && normal.getY(i) > .95);
     almost(position.getY(i), faceHeight(ground, x, z, 32) + .8, .0001);
+    almost(uv.getX(i), (z - 754) / 3.8, .0001);
+    almost(uv.getY(i), x - 110, .0001);
   }
   const streetFinish = road.material;
   scene.setMapRoads(true);
@@ -582,6 +586,37 @@ test('Outdoor shows omitted local survey lines once without changing the native 
     return overlays(frame).some(({ mesh }) => mesh.vertices[9] === 8) && !outdoor.diagnostics().forestPending;
   });
   assert.equal(root.getObjectByName(road.name), undefined, 'the native page regained ownership of the local road');
+});
+
+test('a capped local street resumes inside the last clipped bend without duplicating pavement', staged, () => {
+  const complete = work => {
+    let stage;
+    do stage = work.next(); while (!stage.done);
+    return stage.value;
+  };
+  const surface = tile('slope', 32, 0, 0, (i, j) => i + j);
+  const part = complete(indexAtlasFeatures({ level: 5, x: 0, z: 0, span: 1024, rows: [
+    ['road', 'local', null, 'osm', [[32, 216], [312, 216], [416, 610]]],
+  ] }));
+  const road = part.lines[2].flat()[0], whole = pavementBatch(GE, false, true);
+  const first = pavementBatch(GE, false, true), last = pavementBatch(GE, false, true), emitted = new Map();
+  complete(drawLine(whole, surface, part, road, null, Infinity, 2));
+  complete(drawLine(first, surface, part, road, null, (whole.lanes[1].start + 9) * 10, 2, emitted));
+  complete(minorStreet(last, surface, part, road, emitted.get(road).resume));
+  const material = new GE.MeshBasicMaterial();
+  function positions(batch) {
+    const geometry = batch.mesh(material, 'test street').geometry;
+    const vertices = Array.from(geometry.index.array, index => [
+      ...new GE.Vector3().fromBufferAttribute(geometry.attributes.position, index).toArray(),
+      ...new GE.Vector2().fromBufferAttribute(geometry.attributes.uv, index).toArray(),
+    ]);
+    geometry.dispose();
+    return vertices;
+  }
+  const tail = positions(last);
+  assert.ok(tail.length > 30);
+  assert.deepEqual(positions(first).concat(tail), positions(whole));
+  material.dispose();
 });
 
 test('OSM L5 height extrudes roofs and walls from the drawn ground while legacy buildings and point labels survive', () => {

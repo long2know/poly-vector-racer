@@ -13,10 +13,10 @@ const flightCover = `
   // Near trees have actual contact shade. Let it show through, then
   // filter the smallest sprays again when they become sub-pixel.
   timber *= .54 + .46 * smoothstep(.5, 4.8, footprint);
-  float dapple = dot(vec4(stand.ba, grit.rg) - .5, vec4(.50, .37, .43, .31)) * (.58 + .42 * detail);
+  float dapple = dot(vec4(stand.ba, grit.rg) - .5, vec4(.43, .33, .35, .25)) * (.49 + .51 * detail);
   float fronds = smoothstep(.21, .76, .5 + .72 * dapple + dot(sprays.gb - .5, vec2(.46, .68)));
-  fronds = mix(.5, fronds, .48 + .52 * detail);
-  vec3 firs = mix(vec3(.004, .012, .008), vec3(.043, .092, .035), fronds);
+  fronds = mix(.5, fronds, .34 + .66 * detail);
+  vec3 firs = mix(vec3(.012, .029, .015), vec3(.043, .091, .037), fronds);
   firs *= .71 + .52 * fold.g + .16 * stand.r;
   vec3 glade = mix(vec3(.051, .093, .027), vec3(.155, .152, .043), sunBleach);
   floorColor = mix(floorColor, glade, .86 * growth);
@@ -104,7 +104,7 @@ const relief = `
   // geometry. A degenerate XZ projection on a vertical join gets no bump.
   float bump = 9. * stand.g + 3. * stand.b + .71 * grit.g + .15 * tuft.b + 3. * rock * vein;
   #ifdef RACER_FLIGHT_COVER
-    bump += timber * (5.4 * fronds + 9. * grove) * (1. - ice);
+    bump += timber * (3.8 * fronds + 6. * grove) * (1. - ice);
   #endif
   vec2 dx = dFdx(p), dy = dFdy(p);
   float area = dx.x * dy.y - dx.y * dy.x;
@@ -158,5 +158,56 @@ export function applyElevation(material, weather, wave, sky, flight) {
       .replace('#include <color_fragment>', `#include <color_fragment>\n${terrain(flight)}`)
       .replace('#include <normal_fragment_maps>', relief)
       .replace('#include <lights_fragment_maps>', reflection);
+    if (flight) shader.fragmentShader = shader.fragmentShader.replace('#include <alphamap_fragment>', `
+      // The shared frontage pass paints the yards here. Retain more of
+      // the underlying sward along low banks and through open blocks.
+      vec3 beforeYards = diffuseColor.rgb;
+      #include <alphamap_fragment>
+      float lowBank = max(smoothstep(.01, .18, bank), 1. - smoothstep(8., 58., vElevation.z));
+      float garden = smoothstep(.28, .69, dot(stand.rg, vec2(.52, .32)) + .16 * sprays.r);
+      float lawn = growth * (1. - wet) * (.09 + .13 * garden + lowBank * (.26 + .42 * garden));
+      diffuseColor.rgb = mix(diffuseColor.rgb, beforeYards, lawn);
+    `);
+  };
+}
+
+// Use each surveyed strip's signed width and accumulated length. Filter
+// road paint in screen space; keep the Outdoor asphalt in geographic metres.
+export function applyFlightLanes(material, grade) {
+  const compile = material.onBeforeCompile, key = material.customProgramCacheKey();
+  material.customProgramCacheKey = () => `${key}/flight-lanes/${grade}`;
+  material.onBeforeCompile = function(shader, renderer) {
+    compile.call(this, shader, renderer);
+    shader.vertexShader = `varying vec2 flightLane;\n${shader.vertexShader}`.replace('#include <uv_vertex>', `
+      #include <uv_vertex>
+      flightLane = uv;
+      vec3 pavementMeters = vec3(position.x, -position.z, 1.);
+      #ifdef USE_MAP
+        vMapUv = (mapTransform * pavementMeters).xy;
+      #endif
+      #ifdef USE_NORMALMAP
+        vNormalMapUv = (normalMapTransform * pavementMeters).xy;
+      #endif
+    `);
+    shader.fragmentShader = `varying vec2 flightLane;\n${shader.fragmentShader}`.replace('#include <color_fragment>', `
+      #include <color_fragment>
+      float laneEdge = abs(flightLane.x);
+      vec2 lanePixel = max(fwidth(flightLane), vec2(.002));
+      float laneFade = 1. - smoothstep(.27, .94, lanePixel.x);
+      float laneCurb = smoothstep(${grade === 2 ? '.73' : '.85'} - .4 * lanePixel.x,
+        ${grade === 2 ? '.78' : '.89'} + .4 * lanePixel.x, laneEdge);
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.246, .233, .209), laneCurb * laneFade * .77);
+      ${grade === 2 ? '' : `
+      float laneStripe = .023 + .54 * lanePixel.x;
+      float laneMark = abs(fract(flightLane.y / 14.) - .5);
+      float laneDash = 1. - smoothstep(.15, .22 + lanePixel.y / 14., laneMark);
+      float laneMedian = 1. - smoothstep(.008, laneStripe, laneEdge);
+      float laneBorder = 1. - smoothstep(.008, laneStripe, abs(laneEdge - .79));
+      float laneWhite = ${grade === 0 ? 'max(laneBorder, laneDash * (1. - smoothstep(.008, laneStripe, abs(laneEdge - .40))))' : 'laneBorder'};
+      float lanePaint = laneFade * min(1., .042 / laneStripe);
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.73, .71, .61), laneWhite * lanePaint);
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.85, .53, .12), laneMedian * lanePaint * ${grade === 0 ? '1.' : 'laneDash'});
+      `}
+    `);
   };
 }

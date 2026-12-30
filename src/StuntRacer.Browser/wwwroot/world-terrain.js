@@ -143,10 +143,12 @@ function roadIndex(data, area) {
       const dx = style.halfWidth * (miter ? u * miter : c[0]), dz = style.halfWidth * (miter ? v * miter : c[1]);
       return [[x + dx, z + dz, y], [x - dx, z - dz, y]];
     });
+    let along = 0;
     for (let i = 1; i < edges.length; i++) {
       const polygon = [edges[i - 1][0], edges[i][0], edges[i][1], edges[i - 1][1]];
       const extent = roadBounds(polygon);
-      const segment = { polygon, extent, bridge, style };
+      const segment = { polygon, extent, bridge, style, along };
+      along += Math.hypot(line[i][0] - line[i - 1][0], line[i][1] - line[i - 1][1]);
       for (const level of [7, 8]) {
         const span = spanAt(level), [x0, z0, x1, z1] = extent.map(p => Math.floor(p / span));
         for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) {
@@ -330,9 +332,9 @@ class SeattleRoadLayer {
     if (this.job) this.buildTile(graphics);
     this.meshCount = 0;
     const draws = [];
-    for (const [tile, { mesh }] of this.meshes) if (mesh) {
+    for (const [tile, { mesh, lanes }] of this.meshes) if (mesh) {
       const span = spanAt(tile.level);
-      draws.push({ mesh, offset: [tile.x * span, 0, tile.z * span], shadow: false });
+      draws.push({ mesh, offset: [tile.x * span, 0, tile.z * span], shadow: false, lanes });
       this.meshCount++;
     }
     return draws;
@@ -344,8 +346,17 @@ class SeattleRoadLayer {
 
   startTile(tile, kind) {
     const mesh = new Builder(), append = roadAppender(mesh, tile), key = roadTileKey(tile);
-    const flight = segments => ({ entries: segments, draw: ({ polygon, style, bridge, extent }) =>
-      append(polygon, style, bridge, extent) });
+    const lanes = kind === 'flight' && [], span = spanAt(tile.level);
+    const flight = segments => ({ entries: segments, draw: ({ polygon, style, bridge, extent, along }) => {
+      const start = mesh.vertices.length / 10;
+      append(polygon, style, bridge, extent);
+      if (!lanes || mesh.vertices.length === start * 10) return;
+      const [a, b, c, d] = polygon;
+      const x = (a[0] + d[0]) / 2, z = (a[1] + d[1]) / 2;
+      const dx = (b[0] + c[0]) / 2 - x, dz = (b[1] + c[1]) / 2 - z, length = Math.hypot(dx, dz);
+      if (length) lanes.push({ start, end: mesh.vertices.length / 10, x: x - tile.x * span, z: z - tile.z * span,
+        u: dx / length, v: dz / length, width: style.halfWidth, along });
+    } });
     const stages = [flight((kind === 'flight' ? this.index : this.bridges).get(key) ?? [])];
     let sidewalks = null;
     if (kind === 'ground') {
@@ -365,7 +376,7 @@ class SeattleRoadLayer {
         } });
       }
     }
-    return { tile, kind, mesh, stages, sidewalks, next: 0 };
+    return { tile, kind, mesh, lanes, stages, sidewalks, next: 0 };
   }
 
   buildTile(graphics) {
@@ -391,7 +402,7 @@ class SeattleRoadLayer {
     }
     if (!job.stages.length) {
       const mesh = job.mesh.vertices.length ? graphics.mesh(job.mesh, true) : null;
-      this.meshes.set(job.tile, { kind: job.kind, mesh, sidewalks: job.sidewalks });
+      this.meshes.set(job.tile, { kind: job.kind, mesh, lanes: job.lanes, sidewalks: job.sidewalks });
       this.job = null;
     }
   }

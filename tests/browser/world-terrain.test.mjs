@@ -260,6 +260,24 @@ test('road ribbons share one validated download, preserve coverage and switch pa
   let frame = draw();
   const road = frame.draws.find(({ mesh }) => mesh.vertices[9] === 6)?.mesh;
   assert.ok(road?.count > 40);
+  const flightRoad = () => scenery.decorate({ draws: [], camera: { eye: [x, 35, z], target: [x, 30, z + 10] },
+    outdoor: { flight: { traffic: [] } } }, x, z).draws.find(d => d.mesh === road);
+  const positions = road.vertices.slice();
+  graphics.requestedStyle = 'realistic';
+  const marked = flightRoad();
+  assert.equal(marked.lanes.length, 4, 'do not paint a submerged surface road');
+  for (const lane of marked.lanes) {
+    const offsets = [];
+    for (let i = lane.start; i < lane.end; i++) {
+      const dx = road.vertices[i * 10] - lane.x, dz = road.vertices[i * 10 + 2] - lane.z;
+      offsets.push((dz * lane.u - dx * lane.v) / lane.width);
+    }
+    assert.ok(Math.min(...offsets) < -.99 && Math.max(...offsets) > .99);
+  }
+  graphics.requestedStyle = 'polygonal';
+  assert.equal(flightRoad().lanes, undefined);
+  assert.equal(draw().draws.find(d => d.mesh === road).lanes, undefined, 'nonflight views do not opt in to UV changes');
+  assert.deepEqual(road.vertices, positions, 'the original native road buffer is unchanged');
   const groups = new Map();
   for (let i = 0; i < road.vertices.length; i += 10) {
     const v = road.vertices.slice(i, i + 10), material = v[9];
@@ -281,6 +299,12 @@ test('road ribbons share one validated download, preserve coverage and switch pa
   scenery.setMapRoads(false);
   assert.equal(draw().camera.mapRoads, false);
   assert.equal(fetchRoad.mock.callCount(), 1);
+  graphics.requestedStyle = 'realistic';
+  let drive;
+  for (let i = 0; i < 20; i++) drive = draw({ view: 'ground' });
+  assert.ok(drive.draws.some(d => d.mesh.vertices.some((v, i) => i % 10 === 9 && v === 12)),
+    'the ground street layer was actually built');
+  assert.ok(drive.draws.every(d => !d.lanes), 'Seattle driving keeps its own painted street meshes');
   scenery.dispose();
   assert.equal(graphics.meshes.size, 0);
 
