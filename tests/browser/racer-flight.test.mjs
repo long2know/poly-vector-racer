@@ -8,6 +8,7 @@ import { TrainingFlightScene, DuelFlightScene } from '../../src/StuntRacer.Brows
 import { RaceScene } from '../../src/StuntRacer.Browser/wwwroot/scene.js';
 import { Graphics } from '../../src/StuntRacer.Browser/wwwroot/engine/graphics.js';
 import { createRacerFlight } from '../../src/StuntRacer.Browser/wwwroot/engine/racer-flight.js';
+import { planOriginalFlight } from '../../src/StuntRacer.Browser/wwwroot/engine/racer-flight-original.js';
 import { pose, transform } from '../../src/StuntRacer.Browser/wwwroot/engine/math.js';
 
 const release = new URL('../../src/StuntRacer.Browser/wwwroot/engine/game-engine/outdoor.js', import.meta.url);
@@ -42,7 +43,7 @@ function fixture(t) {
     root.updateMatrixWorld(true);
     return frame;
   }
-  return { art, root, graphics, assets, show };
+  return { art, root, graphics, assets, lighting, show };
 }
 
 function bounds(group) {
@@ -227,6 +228,186 @@ test('Atlas seam keeps the jet, labels and instanced rooftop details on their ex
   assert.equal(releases, 1);
   scene.dispose();
   assert.equal(graphics.meshBytes, 0);
+});
+
+function pointOn(pad, x, z) {
+  const c = Math.cos(pad.heading), s = Math.sin(pad.heading);
+  return { x: pad.centerX + x * c + z * s, y: .025, z: pad.centerZ - x * s + z * c };
+}
+
+function originalAirfield() {
+  const first = { ...strip, name: 'Fixture / north', centerX: 350, centerZ: -750, heading: .4, height: 0 };
+  const second = { ...first, name: 'Fixture / west', heading: first.heading + Math.PI / 2 };
+  const deck = { ...strip, name: 'Carrier deck', centerX: -4800, centerZ: -4000, length: 260 };
+  const surfaces = [first, second].map(pad => {
+    const a = pad.width / 2, b = pad.length / 2;
+    return { kind: 'runway', vertices: [[-a, -b], [-a, b], [a, b], [a, -b]].map(([x, z]) => pointOn(pad, x, z)) };
+  });
+  const water = { kind: 'water', vertices: [[3000, 0], [3000, 1000], [3300, 1000], [3300, 300],
+    [3700, 300], [3700, 1000], [4000, 1000], [4000, 0]].map(([x, z]) => ({ x, y: .008, z })) };
+  const block = {
+    name: 'Original scenery 102', vertices: [0, 120].flatMap(y =>
+      [[-3200, 1300], [-3200, 1350], [-3150, 1350], [-3150, 1300]].map(([x, z]) => ({ x, y, z }))),
+    faces: [[4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]]
+      .flatMap(([a, b, c, d]) => [[a, b, c], [a, c, d]])
+      .map(vertices => ({ vertices, colour: [.5, .5, .5] })),
+  };
+  const mapOutline = [[-6000, -6000], [-6000, 6000], [6000, 6000], [6000, -6000]].map(([x, z]) => ({ x, y: 0, z }));
+  return { ...bay, islands: [], landingSurfaces: [first, second, deck], runwayStart: pointOn(first, 0, -1400),
+    runwayHeading: first.heading, sourceWorld: { objects: [block], surfaces: [water, ...surfaces], mapOutline } };
+}
+
+test('Original exclusions respect concave shores, approach rotation, the deck and raised objects, not flat detail bounds', () => {
+  const world = originalAirfield(), [field, , deck] = world.landingSurfaces;
+  world.sourceWorld.objects.push({ name: 'Flat map detail', vertices: world.sourceWorld.mapOutline });
+  const { plan } = planOriginalFlight(world);
+  assert.ok(plan.isWater(3150, 650));
+  assert.ok(!plan.isWater(3500, 650), 'the dry inlet between two arms is not water');
+  assert.ok(!plan.isReserved(3500, 650, 100), 'flat detail should not reserve a whole district');
+  assert.ok(plan.isReserved(3500, 650, 205), 'a wide footprint reaches water despite its dry centre');
+  assert.ok(plan.isReserved(-3175, 1325));
+  assert.ok(plan.isReserved(deck.centerX, deck.centerZ));
+  const approach = pointOn(field, 0, field.length / 2 + 210);
+  assert.ok(plan.isReserved(approach.x, approach.z), 'keep clear beyond the actual rotated threshold');
+  assert.ok(!plan.isReserved(approach.x + 600, approach.z));
+});
+
+function surfaceBelow(mesh, { x, z }) {
+  const hits = [], ray = { origin: new GE.Vector3(x, 1, -z), direction: new GE.Vector3(0, -1, 0) };
+  mesh.raycast({ ray, near: 0, far: 2 }, hits);
+  return hits[0]?.point.y;
+}
+
+test('Original Outdoor builds a glazed tower at the surveyed site and releases its art and terrain', staged, t => {
+  const { art, root, graphics, show } = fixture(t);
+  const scene = new FlightScene(graphics, originalAirfield());
+  show(scene, state());
+  const glass = root.getObjectByName('Flight / harbor glass'), plain = root.getObjectByName('Flight / tidal plain');
+  const { lo, hi } = bounds(glass);
+  near((lo.x + hi.x) / 2, -3175);
+  near((lo.z + hi.z) / 2, -1325);
+  assert.ok(hi.y > 95 && hi.y <= 120, 'tower glazing must reach the elevated cab');
+  near(surfaceBelow(plain, { x: -3175, z: 1325 }), 0);
+  const releases = [glass.geometry, glass.material, plain.geometry].map(resource => {
+    let count = 0;
+    resource.addEventListener('dispose', () => count++);
+    return () => count;
+  });
+  art.dispose(); art.dispose();
+  assert.deepEqual(releases.map(count => count()), [1, 1, 1]);
+  scene.dispose();
+});
+
+test('Original wear follows the actual pad corners below the paint and casts apron shadows down-sun', staged, t => {
+  const { art, graphics, root, show } = fixture(t), world = originalAirfield();
+  const strip = world.landingSurfaces[0], pad = world.sourceWorld.surfaces.find(s => s.kind === 'runway');
+  pad.vertices[1] = pointOn(strip, -strip.width / 2 + 1.5, strip.length / 2 - 2);
+  const scene = new FlightScene(graphics, world);
+  show(scene, state());
+  const wear = root.getObjectByName('Flight / runway wear'), p = new GE.Vector3();
+  for (const [i, original] of pad.vertices.entries()) {
+    p.fromBufferAttribute(wear.geometry.attributes.position, i).applyMatrix4(wear.matrixWorld);
+    near(p.x, original.x); near(-p.z, original.z);
+    assert.ok(p.y > original.y && p.y < .052, 'wear must not obscure the raised native centreline');
+  }
+  assert.ok(wear.receiveShadow && !wear.material.depthWrite, 'keep aircraft shadows and native depth');
+  const shadow = wear.parent.getObjectByName('Flight / apron shadows');
+  const { plot } = planOriginalFlight(world).fields[0];
+  const besideHangar = offset => pointOn(strip, plot.side * (strip.width / 2 + 193), plot.along + 165 + offset);
+  assert.ok(surfaceBelow(shadow, besideHangar(34)) > 0, 'the roof casts past its down-sun gable');
+  assert.equal(surfaceBelow(shadow, besideHangar(-34)), undefined, 'do not mirror the shadow across the hangar');
+  let released = 0;
+  for (const resource of [wear.material, wear.material.map, shadow.geometry, shadow.material])
+    resource.addEventListener('dispose', () => released++);
+  art.dispose();
+  assert.equal(released, 4);
+  scene.dispose();
+});
+
+test('Original Outdoor dresses rotated intersecting strips without redrawing the pads or burying the activity apron', staged, t => {
+  const { art, root, graphics, assets, show } = fixture(t), world = originalAirfield();
+  const scene = new FlightScene(graphics, world), [first, second] = world.landingSurfaces;
+  const entrance = pointOn(first, 0, -3100), apronAt = pointOn(first, -80, -1100);
+  const apron = { ...first, width: 38, length: 260, centerX: apronAt.x, centerZ: apronAt.z, height: .035 };
+  const snapshot = state({ ...entrance, y: 250, yaw: first.heading,
+    forward: { x: Math.sin(first.heading), y: 0, z: Math.cos(first.heading) } }, { activity: { apron, actors: [] } });
+  const { draws, outdoor, camera } = show(scene, snapshot);
+  const { base, ground, buildings } = outdoor.flight.original;
+  assert.ok(draws.includes(ground) && !art.replaces(ground), 'keep the one authoritative runway/water draw');
+  assert.deepEqual(draws.filter(art.replaces), [base, buildings, outdoor.flight.body, outdoor.flight.canopy, outdoor.flight.gear]);
+  const original = root.getObjectByName('Flight / original scenery');
+  assert.ok(draws.includes(scene.activityApron) && !art.replaces(scene.activityApron));
+  const asphalt = original.getObjectByName('Flight / runway detail / Flight / asphalt');
+  for (const z of [-1200, -1000]) for (const x of [-42, -50, -59]) {
+    const y = surfaceBelow(asphalt, pointOn(first, x, z));
+    assert.ok(y > 0 && y <= .025, 'both service entrances must span the grass gap flush with the runway');
+  }
+  assert.equal(art.diagnostics().airfields, 2, 'the carrier must not be surfaced as an airport');
+  assert.ok(art.diagnostics().original.aprons > 0);
+  const { plan } = planOriginalFlight(world, apron);
+  const eye = new GE.PerspectiveCamera(camera.fov * 180 / Math.PI, 16 / 9, .12, camera.far);
+  eye.position.set(camera.eye[0], camera.eye[1], -camera.eye[2]);
+  eye.lookAt(camera.target[0], camera.target[1], -camera.target[2]);
+  eye.updateMatrixWorld();
+  const p = new GE.Vector3(), matrix = new GE.Matrix4();
+  let visible = 0, lights = 0;
+  function check() {
+    assert.ok(plan.isReserved(p.x, -p.z), 'airport sites must not be available for planting');
+    for (const field of [first, second, apron]) {
+      const dx = p.x - field.centerX, dz = -p.z - field.centerZ;
+      const c = Math.cos(field.heading), s = Math.sin(field.heading);
+      assert.ok(Math.abs(dx * c - dz * s) > field.width / 2 || Math.abs(dx * s + dz * c) > field.length / 2,
+        `airport fixture obstructs ${field.name}`);
+    }
+    p.project(eye);
+    return Math.max(Math.abs(p.x), Math.abs(p.y), Math.abs(p.z)) < 1;
+  }
+  for (const site of original.children.filter(c => c.name === 'Flight / original airfield')) site.traverseVisible(node => {
+    if (node.isInstancedMesh) {
+      for (let i = 0; i < node.count; i++) {
+        node.getMatrixAt(i, matrix);
+        p.setFromMatrixPosition(matrix).applyMatrix4(node.matrixWorld);
+        if (check()) lights++;
+      }
+    } else if (node.isMesh) {
+      const positions = node.geometry.attributes.position;
+      for (let i = 0; i < positions.count; i++) {
+        p.fromBufferAttribute(positions, i).applyMatrix4(node.matrixWorld);
+        if (p.y < 1) continue;
+        if (check()) visible++;
+      }
+    }
+  });
+  assert.ok(visible > 100 && lights > 30, 'a launch view must actually show buildings and edge lighting');
+  let retired = 0, borrowed = 0;
+  original.getObjectByName('Flight / airfield lights').addEventListener('dispose', () => retired++);
+  assets.concrete.addEventListener('dispose', () => borrowed++);
+  art.setQuality(false);
+  const next = show(scene, snapshot, 'cockpit');
+  assert.ok(art.replaces(next.outdoor.flight.original.base) && !art.replaces(base));
+  assert.equal(root.getObjectByName('Flight / original scenery'), original, 'quality changes must not rebuild the airport');
+  const island = new FlightScene(graphics, bay);
+  show(island, state());
+  assert.equal(original.parent, null);
+  assert.equal(retired, 1);
+  assert.equal(borrowed, 0);
+  assert.equal(art.diagnostics().original, undefined);
+  scene.dispose(); island.dispose();
+});
+
+test('a failed Original lighting install leaves the native scenery visible and detaches incomplete art', staged, t => {
+  const { art, lighting, graphics, root, show } = fixture(t);
+  const bind = lighting.bind;
+  lighting.bind = group => {
+    if (group.name === 'Flight / original scenery') throw new Error('lighting unavailable');
+    bind(group);
+  };
+  const scene = new FlightScene(graphics, originalAirfield());
+  const { base, ground, buildings } = show(scene, state()).outdoor.flight.original;
+  assert.ok([base, ground, buildings].every(draw => !art.replaces(draw)));
+  assert.equal(art.diagnostics().original.active, false);
+  assert.equal(root.getObjectByName('Flight / original scenery'), undefined);
+  scene.dispose();
 });
 
 test('original traffic, training and duel replace their actual animated draws and release borrowed and owned resources correctly', staged, t => {

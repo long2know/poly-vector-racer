@@ -309,11 +309,14 @@ export class FlightScene {
     const up = [aircraft.up.x, aircraft.up.y, aircraft.up.z];
     const ready = state.phase === 'ready', cockpit = !ready && mode === 'cockpit';
     const destination = this.world.geography?.destination;
-    const draws = this.sea ? [{ mesh: this.sea, model: pose([aircraft.x, 0, aircraft.z]), shadow: false }] : [];
+    const base = this.sea && { mesh: this.sea, model: pose([aircraft.x, 0, aircraft.z]), shadow: false };
+    const draws = base ? [base] : [];
     const ground = this.ground && { mesh: this.ground }, buildings = this.buildings && { mesh: this.buildings };
     if (ground) draws.push(ground);
     if (buildings) draws.push(buildings);
-    if (!this.world.sourceWorld && !this.world.geography && !this.world.atlas && this.world.islands.length)
+    if (this.world.sourceWorld && base && ground)
+      flight.original = { base, ground, buildings, apron: state.flight.activity?.apron };
+    else if (!this.world.sourceWorld && !this.world.geography && !this.world.atlas && this.world.islands.length)
       flight.islands = { ground, buildings, lots: this.lots };
     if (state.flight.activity) {
       const { apron, actors } = state.flight.activity;
