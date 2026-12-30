@@ -47,7 +47,7 @@ function anchorSurface(material, origin, planar) {
   };
 }
 
-function convertGeometry(GE, data, count, role, water) {
+function convertGeometry(GE, data, count, role, water, coverAt, origin, model) {
   count -= count % 3;
   const compact = data instanceof ArrayBuffer;
   const floats = compact ? new Float32Array(data) : data;
@@ -147,6 +147,21 @@ function convertGeometry(GE, data, count, role, water) {
     if ((grid || seam) && shadeElevationTile(position, normal, color, uv, end - wet, end, grid ? floats[8] : 0, water)) {
       // A continuous cover field replaces the flat per-triangle material split.
       role = 'elevation';
+      if (coverAt) {
+        // Sample distinct geographic corners once, before the material's
+        // short texture wrap. Both copies of an edge see the same climate.
+        const cover = attribute('landCover', 1), cache = grid && new Float32Array(1089).fill(-1);
+        const x = origin[0] + model[12], z = origin[1] + model[14];
+        for (let i = 0; i < count; i++) {
+          const dx = position[3 * i], dz = -position[3 * i + 2];
+          const k = (dx + dz * 33) / floats[8];
+          if (!grid) cover[i] = coverAt(x + dx, z + dz);
+          else {
+            if (cache[k] < 0) cache[k] = coverAt(x + dx, z + dz);
+            cover[i] = cache[k];
+          }
+        }
+      }
       groups.clear();
       groups.set(16, count);
       geometry.clearGroups();
@@ -214,11 +229,11 @@ export class RacerOutdoorMeshes {
     return this.textures.get(profile);
   }
 
-  material(id, side, opacity, glazing, role) {
+  material(id, side, opacity, glazing, role, landCover) {
     const mapped = this.mapRoads && mapRoad(id);
     const deck = role === 'deck' && (id === 0 || id === 1);
     const ground = mapped ? null : groundProfile(id, deck ? 'road' : role);
-    const key = `${id}/${side}/${glazing}/${ground ?? ''}${deck ? '/deck' : ''}`;
+    const key = `${id}/${side}/${glazing}/${ground ?? ''}${deck ? '/deck' : ''}${landCover ? '/flight' : ''}`;
     const cached = opacity === 1 && this.materials.get(key);
     if (cached) return cached;
     const GE = this.GE, legacy = id & 15, finish = id >> 4;
@@ -270,7 +285,7 @@ export class RacerOutdoorMeshes {
     if (profile) GE.applyOutdoorResponse(material, this.response(profile), legacy === 5 ? undefined : this.response('weather'), strength);
     if (ground === 'elevation') {
       anchorSurface(material, this.origin, true);
-      applyElevation(material, this.response('weather'), this.response('tile'), this.assets.sky);
+      applyElevation(material, this.response('weather'), this.response('tile'), this.assets.sky, landCover);
     } else {
       const planar = ground === 'grass' || legacy === 5;
       if (planar) applyLandscape(material, this.response('weather'), legacy === 5);
@@ -311,7 +326,8 @@ export class RacerOutdoorMeshes {
         const atlas = frame?.world?.atlas && source instanceof ArrayBuffer && !draw.atlasScenery;
         const role = mesh === frame?.road ? 'road' : mesh === frame?.land ? 'land' : atlas ? 'atlas' : origin ? 'mapped' : null;
         const water = mesh.count === 32 * 32 * 6 ? frame?.terrain?.visible?.find(tile => tile.mesh === mesh)?.water : null;
-        record = convertGeometry(GE, source, mesh.count, role, water);
+        record = convertGeometry(GE, source, mesh.count, role, water,
+          origin && model && frame?.flight?.woodland?.coverAt, origin, model);
         if (frame?.track?.isSpatial && (role === 'road' || face) && unfoldDeck(record, frame.track)) record.role = 'deck';
         this.records.set(mesh, record);
       }
@@ -325,7 +341,8 @@ export class RacerOutdoorMeshes {
         const glass = id => record.vehicle && (id >> 4) === 4;
         variant = {
           transparent,
-          solid: record.materials.map(id => glass(id) ? this.hidden : this.material(id, side, opacity, false, record.role)),
+          solid: record.materials.map(id => glass(id) ? this.hidden :
+            this.material(id, side, opacity, false, record.role, Boolean(record.geometry.attributes.landCover))),
           glass: record.materials.some(glass)
             ? record.materials.map(id => glass(id) ? this.material(id, side, opacity, true) : this.hidden) : null,
         };

@@ -1,6 +1,39 @@
+// Natural Earth provides broad colour evidence, not the shape of the
+// forest. Follow catchments, crests and aspect down to individual stands.
+const flightCover = `
+  float cover = vElevation.w;
+  float growth = smoothstep(.36, .71, cover);
+  float arid = 1. - smoothstep(.26, .48, cover);
+  vec4 sprays = texture2D(racerBands, mat2(11., -7., 7., 11.) * p / 4096.
+    + .34 * divide.gr + .19 * fold.ba + .13 * stand.rg + .018 * grit.gr);
+  float grove = smoothstep(.32, .62, .18 + .43 * growth - .62 * exposure
+    + dot(divide.rg - .5, vec2(.25, .18)) + dot(fold.rg - .5, vec2(.29, .22))
+    + dot(stand.rg - .5, vec2(.54, .34)) + dot(sprays.rg - .5, vec2(.27, .17)));
+  float timber = growth * grove * (1. - smoothstep(.42, .84, gradient)) * green;
+  // Near trees have actual contact shade. Let it show through, then
+  // filter the smallest sprays again when they become sub-pixel.
+  timber *= .54 + .46 * smoothstep(.5, 4.8, footprint);
+  float dapple = dot(vec4(stand.ba, grit.rg) - .5, vec4(.50, .37, .43, .31)) * (.58 + .42 * detail);
+  float fronds = smoothstep(.21, .76, .5 + .72 * dapple + dot(sprays.gb - .5, vec2(.46, .68)));
+  fronds = mix(.5, fronds, .48 + .52 * detail);
+  vec3 firs = mix(vec3(.004, .012, .008), vec3(.043, .092, .035), fronds);
+  firs *= .71 + .52 * fold.g + .16 * stand.r;
+  vec3 glade = mix(vec3(.051, .093, .027), vec3(.155, .152, .043), sunBleach);
+  floorColor = mix(floorColor, glade, .86 * growth);
+  floorColor = mix(floorColor, firs, timber) * (1. + (.20 + .52 * timber) * dapple);
+  // Elevation bands break into weathered benches. Filter the narrow seams
+  // out in long views instead of flickering distant parallel lines.
+  float beds = .093 * vElevation.z + 2.1 * fold.b + .71 * stand.a;
+  float strata = .5 + .5 * cos(beds) * (1. - smoothstep(.21, 2.8, fwidth(beds)));
+  vec3 sand = mix(vec3(.228, .132, .061), vec3(.44, .312, .167), .7 * divide.g + .3 * fold.r);
+  vec3 sandstone = mix(vec3(.196, .077, .037), vec3(.398, .218, .118), .6 * vein + .4 * strata);
+  floorColor = mix(floorColor, sand * (1. + .24 * dapple), arid);
+  shale = mix(shale, sandstone * (1. + .43 * dapple), arid);
+`;
+
 // Each basis turns an integer number of times over the geographic 65,536 m
 // wrap. Outdoor's four weather bands supply finer detail within each octave.
-const terrain = `
+const terrain = flight => `
   vec2 p = vMapUv;
   vec3 survey = inverseTransformDirection(normalize(vNormal), viewMatrix);
   float gradient = length(survey.xz);
@@ -37,6 +70,7 @@ const terrain = `
   float vein = smoothstep(.23, .76, dot(bedding.rgb, vec3(.33, .38, .18)) + .11 * stand.b);
   vec3 shale = mix(vec3(.073, .085, .092), vec3(.164, .158, .147), vein);
   shale *= 1. + .19 * (fold.a - .5) + detail * (.21 * (stand.a - .5) + .19 * (grit.b - .5));
+  ${flight ? flightCover : ''}
   float ice = smoothstep(.48, .76, diffuseColor.b + .28 * (fold.a - .5)
     + .25 * (stand.g - .5) - .24 * gradient);
   vec3 land = mix(mix(floorColor, shale, rock), vec3(.59, .68, .75) * (.85 + .30 * stand.g), ice);
@@ -69,6 +103,9 @@ const relief = `
   // Derive sub-sample relief in metres; no vertex displacement or extra
   // geometry. A degenerate XZ projection on a vertical join gets no bump.
   float bump = 9. * stand.g + 3. * stand.b + .71 * grit.g + .15 * tuft.b + 3. * rock * vein;
+  #ifdef RACER_FLIGHT_COVER
+    bump += timber * (5.4 * fronds + 9. * grove) * (1. - ice);
+  #endif
   vec2 dx = dFdx(p), dy = dFdy(p);
   float area = dx.x * dy.y - dx.y * dy.x;
   vec2 slope = (dFdx(bump) * vec2(dy.y, -dy.x) + dFdy(bump) * vec2(-dx.y, dx.x))
@@ -93,18 +130,18 @@ const reflection = `
   }
 `;
 
-export function applyElevation(material, weather, wave, sky) {
+export function applyElevation(material, weather, wave, sky, flight) {
   material.normalMap = wave;
   material.normalScale.setScalar(1.8);
   const compile = material.onBeforeCompile, key = material.customProgramCacheKey();
-  material.customProgramCacheKey = () => `${key}/racer-elevation`;
+  material.customProgramCacheKey = () => `${key}/racer-elevation${flight ? '/land-cover' : ''}`;
   material.onBeforeCompile = function(shader, renderer) {
     compile.call(this, shader, renderer);
     shader.uniforms.racerBands = { value: weather };
     shader.uniforms.racerSky = { value: sky };
-    shader.vertexShader = `varying vec3 vElevation;\n${shader.vertexShader}`.replace('#include <uv_vertex>', `
+    shader.vertexShader = `varying vec4 vElevation;\n${flight ? 'attribute float landCover;' : ''}\n${shader.vertexShader}`.replace('#include <uv_vertex>', `
       #include <uv_vertex>
-      vElevation = vec3(uv, position.y);
+      vElevation = vec4(uv, position.y, ${flight ? 'landCover' : '0.'});
       vec3 meters = vec3(position.x, -position.z, 1.);
       vMapUv = (mapTransform * meters).xy;
       vNormalMapUv = (normalMapTransform * meters).xy;
@@ -114,10 +151,11 @@ export function applyElevation(material, weather, wave, sky) {
       vec4 mvPosition = viewMatrix * (modelMatrix * vec4(transformed, 1.));
       gl_Position = projectionMatrix * mvPosition;
     `);
-    shader.fragmentShader = `varying vec3 vElevation;
+    shader.fragmentShader = `varying vec4 vElevation;
+      ${flight ? '#define RACER_FLIGHT_COVER' : ''}
       uniform sampler2D racerBands, racerSky;
       ${shader.fragmentShader}`.replace('#include <map_fragment>', '')
-      .replace('#include <color_fragment>', `#include <color_fragment>\n${terrain}`)
+      .replace('#include <color_fragment>', `#include <color_fragment>\n${terrain(flight)}`)
       .replace('#include <normal_fragment_maps>', relief)
       .replace('#include <lights_fragment_maps>', reflection);
   };

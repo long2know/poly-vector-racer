@@ -684,7 +684,7 @@ export class WorldTerrain {
     const terrain = this.visible.filter(tile => tile.mesh).flatMap(tile => {
       const span = spanAt(tile.level), x = tile.x * span, z = tile.z * span;
       const draw = { mesh: tile.mesh, offset: [x, 0, z], shadow: false };
-      return [draw, ...[...(tile.seams?.values() ?? [])].filter(seam => seam.mesh)
+      return [{ ...draw, tile, step: spacing[tile.level] }, ...[...(tile.seams?.values() ?? [])].filter(seam => seam.mesh)
         .map(seam => ({ ...draw, mesh: seam.mesh }))];
     });
     if (this.roads) terrain.push(...this.roads.draw(this.graphics, this.visible, x, z, now, ground));

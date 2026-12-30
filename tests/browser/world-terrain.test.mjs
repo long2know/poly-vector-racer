@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import test from 'node:test';
 import { decodeTile, makeElevationMesh, makeElevationSeam, terrainTileSpan, WorldTerrain } from '../../src/StuntRacer.Browser/wwwroot/world-terrain.js';
 import { WorldScenery } from '../../src/StuntRacer.Browser/wwwroot/world-flight-scene.js';
+import { createFlightScenery } from '../../src/StuntRacer.Browser/wwwroot/engine/racer-flight-scenery.js';
+
+const release = new URL('../../src/StuntRacer.Browser/wwwroot/engine/game-engine/outdoor.js', import.meta.url);
+const GE = existsSync(release) ? await import(release) : null;
+const staged = { skip: !GE && 'Run scripts/restore-game-engine.sh to stage the shared engine' };
 
 function fixture(level, x, z, height = (i, j) => 7 + i + 2 * j, wet = 0) {
   const buffer = new ArrayBuffer(16 + 33 * 33 * 3);
@@ -140,6 +146,91 @@ test('upgrading a visible tile reuses its forest positions, re-roots them and re
   visible(terrain, fine);
   assert.deepEqual(roots(getPatch()), after, 're-attaching graphics regenerates the same batches without stale handles');
   terrain.dispose();
+});
+
+test('Outdoor city trees grow between the loaded street, runway, shore, landmark and building footprints', staged, async t => {
+  t.mock.method(performance, 'now', () => 0);
+  const city = { id: 'seattle', x: 540, z: 460, featureCount: 1 };
+  const runway = { centerX: 44, centerZ: 440, heading: 0, width: 44, length: 600, height: 12 };
+  const region = { id: 'conus', coverage: fineCoverage, cities: [city], runway,
+    landmarks: [{ kind: 'needle', x: 476, z: 702, name: 'Tower' }],
+    roads: { id: 'seattle', bounds: [0, 0, 1024, 1024], featureCount: 1, pointCount: 9 } };
+  const roads = [[1, 'freeway', 'surface', Array.from({ length: 9 }, (_, i) => [i * 128, 500])]];
+  t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({
+    roads, license: 'ODbL-1.0', attribution: '© OpenStreetMap contributors', licenseUrl: 'https://www.openstreetmap.org/copyright',
+  })));
+  const graphics = graphicsFixture(), terrain = new WorldTerrain({ tilesUrl: new URL('http://localhost/world/') }, region, bridge);
+  const scene = new WorldScenery(graphics, terrain), root = new GE.Group();
+  const assets = { leaves: new GE.MeshStandardMaterial(), wood: new GE.MeshStandardMaterial() };
+  const art = createFlightScenery(GE, root, null, assets);
+  t.after(() => { art.dispose(); scene.dispose(); assets.leaves.dispose(); assets.wood.dispose(); });
+  visible(terrain, fixture(8, 0, 0, (i, j) => 18 + i + 2 * j, i => i >= 30 ? 2 : 0));
+  scene.city = city;
+  scene.buildingData = [[12, 45, 'height', [[530, 80], [530, 350], [770, 350], [770, 80]]]];
+  await terrain.loadRoads();
+  const player = { x: 514, y: 190, z: 370 }, world = { landingSurfaces: [] };
+  const frame = high => {
+    const output = scene.decorate({ draws: [], camera: { eye: [514, 190, 370], target: [550, 0, 700] },
+      outdoor: { player, world, flight: { traffic: [] } } }, player.x, player.z);
+    art.update(output.outdoor, null, high, new Set());
+    return output;
+  };
+  for (let i = 0; i < 12; i++) frame(true);
+  const trees = root.getObjectByName('Flight / mapped canopies'), stems = root.getObjectByName('Flight / mapped stems');
+  assert.ok(trees.count > 125 && art.diagnostics().closeTrees > 0);
+  assert.equal(terrain.forest.count, 0, 'Polygonal still omits the downtown core');
+  assert.equal(trees.material, assets.leaves);
+  const m = new GE.Matrix4();
+  for (let i = 0; i < trees.count; i++) {
+    trees.getMatrixAt(i, m);
+    const x = m.elements[12], y = m.elements[13], z = -m.elements[14], w = Math.hypot(m.elements[0], m.elements[2]);
+    assert.ok(Math.abs(terrain.visualSample(x, z) - y) < 1e-4, 'roots follow visible height triangles');
+    assert.ok(x - w > 66 && x + w < 29 * 32, 'runway and mixed shoreline stay clear');
+    assert.ok(Math.abs(z - 500) > 10.4 + w, 'freeway corridor clear');
+    assert.ok(x + w < 530 || x - w > 770 || z + w < 80 || z - w > 350, 'no tree through a roof');
+    assert.ok(Math.hypot(x - 476, z - 702) > 20.25 + w, 'landmark setback clear');
+  }
+  const high = trees.count, before = trees.instanceMatrix.array.slice();
+  scene.setMapRoads(true);
+  assert.equal(frame(false).camera.mapRoads, true);
+  assert.ok(trees.count < high && trees.count === stems.count);
+  assert.equal(root.getObjectByName('Flight / mapped canopies'), trees);
+  assert.deepEqual(trees.instanceMatrix.array, before);
+  assert.equal(frame(true).outdoor.flight.woodland.pages.length, 1);
+  assert.equal(trees.count, high);
+});
+
+test('vector-free Rainier fills out, the same relief in canyon country does not, and native cones stay out of cruise views', staged, t => {
+  t.mock.method(performance, 'now', () => 0);
+  const graphics = graphicsFixture(), terrain = new WorldTerrain({}, { id: 'conus', coverage: fineCoverage }, bridge);
+  const scene = new WorldScenery(graphics, terrain), root = new GE.Group(), world = { landingSurfaces: [] };
+  const assets = { leaves: new GE.MeshStandardMaterial(), wood: new GE.MeshStandardMaterial() };
+  const art = createFlightScenery(GE, root, null, assets);
+  t.after(() => { art.dispose(); scene.dispose(); assets.leaves.dispose(); assets.wood.dispose(); });
+  const visit = (x, z, y) => {
+    const player = { x, z, y }, eye = [x, y, z];
+    const output = scene.decorate({ draws: [], camera: { eye, target: [x, 0, z] },
+      outdoor: { player, world, flight: { traffic: [] } } }, x, z);
+    const replaced = new Set();
+    art.update(output.outdoor, null, true, replaced);
+    return { output, replaced };
+  };
+  const plant = (x, z) => {
+    visible(terrain, fixture(8, Math.floor(x / 1024), Math.floor(z / 1024), () => 995));
+    for (let i = 0; i < 5; i++) visit(x, z, 1400);
+    return art.diagnostics().trees;
+  };
+  const rainier = plant(4982, -59311);
+  assert.ok(rainier > 550 && rainier > terrain.forest.count * 3, `insufficient canopy: ${rainier}`);
+  const { output, replaced } = visit(4982, -59311, 8500);
+  const native = output.outdoor.flight.woodland.pages[0].native;
+  assert.ok(native.length && native.every(draw => output.draws.includes(draw) && replaced.has(draw)));
+  assert.equal(art.diagnostics().trees, 0, 'at altitude the ground carries the woodland, not more instances');
+  assert.ok(plant(537192, -1432319) < rainier / 5);
+  graphics.requestedStyle = 'polygonal';
+  const nativeFrame = scene.decorate({ draws: [], camera: { eye: [0, 40, 0], target: [0, 0, 1] },
+    outdoor: { flight: { traffic: [] } } }, 537192, -1432319);
+  assert.equal(nativeFrame.outdoor.flight.woodland, undefined);
 });
 
 test('road ribbons share one validated download, preserve coverage and switch palette without new meshes', async t => {

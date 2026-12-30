@@ -1,8 +1,14 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import test from 'node:test';
 import { surfaceFinish } from '../../src/StuntRacer.Browser/wwwroot/engine/graphics.js';
 import { WorldAtlasScene } from '../../src/StuntRacer.Browser/wwwroot/world-atlas-scene.js';
 import { projectLandmarks } from '../../src/StuntRacer.Browser/wwwroot/flight-landmark-labels.js';
+import { createFlightScenery } from '../../src/StuntRacer.Browser/wwwroot/engine/racer-flight-scenery.js';
+
+const release = new URL('../../src/StuntRacer.Browser/wwwroot/engine/game-engine/outdoor.js', import.meta.url);
+const GE = existsSync(release) ? await import(release) : null;
+const staged = { skip: !GE && 'Run scripts/restore-game-engine.sh to stage the shared engine' };
 
 const half = 19922944, side = 33;
 const atlasWorld = {
@@ -369,6 +375,213 @@ test('date-line woodland keeps its ground ownership and honors a mapped line fro
   const opposite = sceneryDraws(cleared).find(draw => draw.model[12] === 0);
   assert.ok(points(opposite.mesh).some(([x]) => x < 12), 'the corridor is absent when the adjacent source line is absent');
   scene.dispose();
+});
+
+test('Outdoor replaces exact Atlas grove draws, respects adjacent masks at wrap and frees retired page buffers', staged, t => {
+  t.mock.method(performance, 'now', () => 0);
+  const { scene, terrain } = fixture(), root = new GE.Group(), replaced = new Set();
+  const assets = { wood: new GE.MeshStandardMaterial(), leaves: new GE.MeshStandardMaterial() };
+  const outdoor = createFlightScenery(GE, root, null, assets);
+  t.after(() => { scene.dispose(); assets.wood.dispose(); assets.leaves.dispose(); });
+  terrain.tiles = [tile('west', 32, -half, 0, (i, j) => 7 + i + 3 * j)];
+  terrain.features = [
+    { key: 'east', x: half - 1024, z: 0, span: 1024, rows: [
+      ['road', 'motorway', null, 'osm', [[1024, 0], [1024, 1024]]],
+    ] },
+    { key: 'west', x: -half, z: 0, span: 1024, rows: [
+      ['landuse', 'forest', null, 'osm', footprint(0, 0, 1024)],
+      ['landuse', 'grass', null, 'osm', footprint(160, 140, 290)],
+      ['building', 'industrial', null, 'osm', footprint(570, 570, 180)],
+      ['rail', 'rail', null, 'osm', [[0, 468], [1024, 468]]],
+    ] },
+  ];
+  const show = frame => {
+    replaced.clear();
+    outdoor.update(frame.outdoor, null, true, replaced);
+    root.updateMatrixWorld();
+    return root.getObjectByName('Flight / mapped canopies');
+  };
+  const east = state({ x: half - .25, y: 310 }), west = state({ x: -half + .25, y: 310 });
+  const before = stepUntil(scene, frame => sceneryDraws(frame).length && show(frame), east);
+  const [native] = sceneryDraws(before), [ground] = terrainDraws(before);
+  assert.ok(replaced.has(native) && !replaced.has(ground) && !replaced.has({ ...native }));
+  const trees = show(before), matrix = new GE.Matrix4();
+  assert.ok(trees.count > scene.diagnostics().trees * 3);
+  const position = trees.matrixWorld.clone();
+  for (let i = 0; i < trees.count; i++) {
+    trees.getMatrixAt(i, matrix);
+    const { elements: e } = matrix, x = e[12], z = -e[14], w = Math.hypot(e[0], e[2]);
+    almost(e[13], faceHeight(ground.mesh, x, z, 32), .0001);
+    assert.ok(x - w > 12, 'motorway on opposite side of wrap');
+    assert.ok(Math.abs(z - 468) > 3.3 + w, 'rail crossing');
+    assert.ok(x < 160 || x > 450 || z < 140 || z > 430, 'grass opening');
+    assert.ok(x + w < 570 || x - w > 750 || z + w < 570 || z - w > 750, 'industrial footprint');
+  }
+  const after = scene.update(west, 1 / 60);
+  assert.equal(show(after), trees);
+  assert.ok(trees.matrixWorld.equals(position), 'the same stand remains fixed across the Earth wrap');
+  let releases = 0, shapeReleases = 0, borrowed = 0;
+  trees.addEventListener('dispose', () => releases++);
+  trees.geometry.addEventListener('dispose', () => shapeReleases++);
+  assets.leaves.addEventListener('dispose', () => borrowed++);
+  terrain.tiles = [];
+  show(scene.update(west, 1 / 60));
+  assert.equal(root.getObjectByName(trees.name), undefined);
+  assert.equal(releases, 1);
+  assert.equal(shapeReleases, 0, 'shared shapes outlive individual tile batches');
+  assert.equal(outdoor.diagnostics().trees, 0);
+  outdoor.dispose();
+  assert.equal(shapeReleases, 1);
+  assert.equal(borrowed, 0);
+});
+
+test('overlapping city labels leave shaded street belts; empty and populated pages settle incrementally', staged, t => {
+  t.mock.method(performance, 'now', () => 0);
+  const { scene, terrain } = fixture(), root = new GE.Group();
+  const assets = { wood: new GE.MeshStandardMaterial(), leaves: new GE.MeshStandardMaterial() };
+  const outdoor = createFlightScenery(GE, root, null, assets);
+  t.after(() => { outdoor.dispose(); scene.dispose(); assets.wood.dispose(); assets.leaves.dispose(); });
+  const x = -13540352, z = 5269504, flying = state({ x: x + 480, z: z + 510, y: 900 });
+  terrain.tiles = [tile('town', 32, x, z, (i, j) => 52 + i + 2 * j),
+    tile('bay', 32, x + 1024, z, () => 0, () => 1)];
+  const city = ['place', 'city', 'Seattle', 'osm', [[505, 506]]];
+  terrain.features = [{ key: 'local', level: 5, x, z, span: 1024, rows: [
+    city, ['place', 'city', 'Seattle', 'natural-earth', [[500, 510]]],
+    ['airport', 'airfield', 'Seaplane Base', 'osm', [[48, 54]]],
+    ['road', 'local', null, 'osm', [[0, 500], [1024, 500]]],
+  ] }];
+  let frame = stepUntil(scene, frame => terrainDraws(frame).length === 2 && scene.diagnostics().roadMeshes, flying);
+  outdoor.update(frame.outdoor, null, true, new Set());
+  assert.equal(outdoor.diagnostics().forestPending, 1, 'one complete handoff per render');
+  frame = scene.update(flying, 1 / 60);
+  outdoor.update(frame.outdoor, null, true, new Set());
+  assert.equal(outdoor.diagnostics().forestPending, 0);
+  assert.equal(outdoor.diagnostics().forestPrepared, 2, 'the wet page should not be retried forever');
+  const crowns = root.getObjectByName('Flight / mapped canopies'), shade = root.getObjectByName('Flight / mapped shade');
+  assert.ok(crowns.count > 500, `a place label erased the urban canopy: ${crowns.count}`);
+  assert.equal(shade.count, crowns.count);
+  assert.equal(shade.instanceMatrix, crowns.instanceMatrix, 'contact shade reuses the actual crown placements and upload');
+  let beside = 0;
+  const m = new GE.Matrix4();
+  for (let i = 0; i < crowns.count; ++i) {
+    shade.getMatrixAt(i, m);
+    const [u, v] = [m.elements[12], -m.elements[14]], distance = Math.abs(v - 500);
+    assert.ok(distance > 3.8 + Math.hypot(m.elements[0], m.elements[2]));
+    if (distance < 39) beside++;
+    assert.ok(Math.hypot(u - 48, v - 54) > 90, 'port footprint occupied');
+    almost(m.elements[1], (m.elements[0] - 2 * m.elements[2]) / 32, .0001);
+  }
+  assert.ok(beside > 28, 'an open strip should remain tree-lined rather than bare');
+});
+
+test('street infill faces real roads with upward, facet-draped entries, glazing, clearance and contact shade', staged, t => {
+  t.mock.method(performance, 'now', () => 0);
+  const { scene, terrain } = fixture(), root = new GE.Group();
+  const assets = { wood: new GE.MeshStandardMaterial(), leaves: new GE.MeshStandardMaterial() };
+  const outdoor = createFlightScenery(GE, root, null, assets);
+  t.after(() => { outdoor.dispose(); scene.dispose(); assets.wood.dispose(); assets.leaves.dispose(); });
+  terrain.tiles = [tile('hill', 32, 0, 0, (i, j) => 28 + i + 2 * j + (i + j) % 2, i => i >= 29 ? 1 : 0)];
+  const lines = [204, 455, 760];
+  terrain.features = [{ key: 'town', level: 5, x: 0, z: 0, span: 1024, rows: [
+    ...lines.map(z => ['road', 'local', null, 'osm', [[0, z], [1024, z]]]),
+    ['building', 'residential', null, 'osm', footprint(380, 145, 135)],
+    ['landuse', 'park', null, 'osm', footprint(50, 685, 160)],
+  ] }];
+  const frame = stepUntil(scene, frame => {
+    if (!scene.diagnostics().buildings) return false;
+    outdoor.update(frame.outdoor, null, true, new Set());
+    return !outdoor.diagnostics().forestPending;
+  });
+  const ground = terrainDraws(frame)[0].mesh;
+  const walls = root.getObjectByName('Flight / street infill'), roofs = root.getObjectByName('Flight / street roofs');
+  const walks = root.getObjectByName('Flight / forecourts'), shade = root.getObjectByName('Flight / street contact');
+  assert.ok(walls.count > 12 && roofs.count === walls.count && outdoor.diagnostics().trees > 100);
+  assert.equal(root.getObjectByName('Flight / local streets'), undefined, 'never duplicate an existing road');
+  const floor = walls.geometry.attributes.courseData, course = roofs.geometry.attributes.courseData;
+  assert.ok(floor.getY(0) > 1 && floor.getY(2) === 0 && floor.getZ(0) === 0,
+    'wall vertices span both the ground shop and the upper window courses');
+  assert.ok(Math.abs(course.getX(0) - course.getX(1)) > 10, 'roof courses should use metres rather than UV fractions');
+  const body = new GE.Matrix4(), roof = new GE.Matrix4();
+  for (let i = 0; i < walls.count; i++) {
+    walls.getMatrixAt(i, body);
+    roofs.getMatrixAt(i, roof);
+    const m = body.elements, x = m[12], z = -m[14], r = Math.hypot(m[0], m[10]) / 2;
+    assert.ok(m.every(Number.isFinite) && roof.elements.every(Number.isFinite));
+    assert.ok(roof.elements[13] > m[13] && Math.abs(roof.elements[13] - m[13] - m[5] / 2) < .0001);
+    assert.ok(m[13] - m[5] / 2 < faceHeight(ground, x, z, 32), 'footing floats above terrain');
+    const road = Math.min(...lines.map(t => Math.abs(t - z)));
+    assert.ok(road > 3.8 + r && road < 39, 'infill is connected to but never on the roadway');
+    assert.ok(x + r < 28 * 32, 'clear of mixed coast facets');
+    assert.ok(x + r < 380 || x - r > 515 || z + r < 145 || z - r > 280, 'mapped footprint occupied');
+    assert.ok(x < 50 || x > 210 || z < 685 || z > 845, 'park converted to housing');
+  }
+  let curb = 0;
+  for (const mesh of [walks, shade, roofs]) {
+    const { index, attributes: { position, normal, color } } = mesh.geometry;
+    const p = i => new GE.Vector3().fromBufferAttribute(position, index.getX(i));
+    for (let j = 0; j < index.count; j += 3) {
+      const a = p(j), b = p(j + 1), c = p(j + 2);
+      assert.ok(b.clone().sub(a).cross(c.clone().sub(a)).y > 0, `${mesh.name} culled from above`);
+      if (mesh === roofs) continue;
+      const center = a.add(b).add(c).multiplyScalar(1 / 3);
+      const lift = center.y - faceHeight(ground, center.x, -center.z, 32);
+      assert.ok([.12, .17, .24].some(h => Math.abs(lift - h) < .0001), 'entrance crosses a terrain diagonal');
+    }
+    if (mesh === walks) for (let i = 0; i < position.count; i++) {
+      assert.ok(normal.getY(i) > .95);
+      if (lines.some(z => Math.abs(Math.abs(z + position.getZ(i)) - 3.8) < .2)) curb++;
+    }
+    if (mesh === shade) assert.ok(color.array.some(c => c > .5), 'missing directional grounding');
+  }
+  assert.ok(curb >= 2 * walls.count);
+  const released = new Set();
+  for (const resource of [walls, roofs, walks.geometry, shade.geometry])
+    resource.addEventListener('dispose', () => released.add(resource));
+  terrain.features = [];
+  outdoor.update(scene.update(state(), 1 / 60).outdoor, null, true, new Set());
+  assert.equal(released.size, 4);
+  assert.equal(outdoor.diagnostics().infillHomes, 0);
+});
+
+test('Outdoor shows omitted local survey lines once without changing the native overlay or inventing a link', staged, t => {
+  t.mock.method(performance, 'now', () => 0);
+  const { scene, terrain } = fixture(), root = new GE.Group();
+  const assets = { wood: new GE.MeshStandardMaterial(), leaves: new GE.MeshStandardMaterial() };
+  const outdoor = createFlightScenery(GE, root, null, assets);
+  t.after(() => { outdoor.dispose(); scene.dispose(); assets.wood.dispose(); assets.leaves.dispose(); });
+  terrain.tiles = [tile('street-cap', 32, 0, 0, (i, j) => 40 + j + (i % 2), i => i >= 29 ? 1 : 0)];
+  const roads = Array.from({ length: 40 }, (_, i) =>
+    ['road', 'motorway', null, 'osm', [[0, 12 + i * 13], [1024, 12 + i * 13]]]);
+  const local = ['road', 'local', null, 'osm', [[110, 754], [998, 754]]];
+  terrain.features = [{ key: 'packed', level: 5, x: 0, z: 0, span: 1024, rows: [...roads, local] }];
+  const before = stepUntil(scene, frame => {
+    if (!scene.diagnostics().roadMeshes) return false;
+    outdoor.update(frame.outdoor, null, true, new Set());
+    return !outdoor.diagnostics().forestPending;
+  });
+  const ground = terrainDraws(before)[0].mesh;
+  assert.ok(overlays(before).every(({ mesh }) => !mesh.vertices.some((v, i) => i % 10 === 9 && v === 8)));
+  const road = root.getObjectByName('Flight / local streets');
+  const { position, normal } = road.geometry.attributes;
+  assert.ok(position.count > 32 && road.geometry.index.count <= 560 * 3);
+  for (let i = 0; i < position.count; i++) {
+    const x = position.getX(i), z = -position.getZ(i);
+    assert.ok(x >= 110 && x <= 29 * 32 && Math.abs(z - 754) < 3.81 && normal.getY(i) > .95);
+    almost(position.getY(i), faceHeight(ground, x, z, 32) + .8, .0001);
+  }
+  const streetFinish = road.material;
+  scene.setMapRoads(true);
+  const chart = scene.update(state(), 1 / 60);
+  outdoor.update(chart.outdoor, null, true, new Set());
+  assert.equal(root.getObjectByName(road.name), road);
+  assert.notEqual(road.material, streetFinish);
+  assert.deepEqual(overlays(chart).map(d => d.mesh), overlays(before).map(d => d.mesh));
+  terrain.features = [{ ...terrain.features[0], rows: [local] }];
+  stepUntil(scene, frame => {
+    outdoor.update(frame.outdoor, null, true, new Set());
+    return overlays(frame).some(({ mesh }) => mesh.vertices[9] === 8) && !outdoor.diagnostics().forestPending;
+  });
+  assert.equal(root.getObjectByName(road.name), undefined, 'the native page regained ownership of the local road');
 });
 
 test('OSM L5 height extrudes roofs and walls from the drawn ground while legacy buildings and point labels survive', () => {

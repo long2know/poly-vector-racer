@@ -10,6 +10,8 @@ import { pose } from '../../src/StuntRacer.Browser/wwwroot/engine/math.js';
 import { prepareWorldBuildings } from '../../src/StuntRacer.Browser/wwwroot/world-flight-scene.js';
 import { makeElevationMesh, makeElevationSeam } from '../../src/StuntRacer.Browser/wwwroot/world-terrain.js';
 import { makeAtlasGround } from '../../src/StuntRacer.Browser/wwwroot/world-atlas-geometry.js';
+import { geographicCoordinates, sampleLandCover } from '../../src/StuntRacer.Browser/wwwroot/world-landcover.js';
+import { createFlightScenery } from '../../src/StuntRacer.Browser/wwwroot/engine/racer-flight-scenery.js';
 
 const release = new URL('../../src/StuntRacer.Browser/wwwroot/engine/game-engine/outdoor.js', import.meta.url);
 const GE = existsSync(release) ? await import(release) : null;
@@ -237,6 +239,52 @@ test('WFT1 and Atlas grade the same shore through mixed facets, including both e
     return profile;
   });
   assert.deepEqual(profiles[0], profiles[1], 'no step between the two render paths');
+});
+
+test('the offline palette distinguishes wet forest from desert without treating blank ocean as arid land', () => {
+  assert.ok(sampleLandCover(-61, -6) > .85 && sampleLandCover(12, 22) < .13);
+  assert.equal(sampleLandCover(0, 0), null);
+  assert.equal(sampleLandCover(-180, 66), sampleLandCover(180, 66));
+  // Locations independently projected with tools/WorldFlight/build.py's regional transforms.
+  for (const [region, x, z, lon, lat] of [
+    ['conus', 4982, -59311, -122.035, 47.026], ['conus', 537192, -1432319, -112.115, 36.07],
+    ['alaska', -2311897, -588291, 172.7, 52.8], ['hawaii', -18393, -9353, -158.03, 21.22],
+  ]) {
+    const [u, v] = geographicCoordinates[region](x, z);
+    assert.ok(Math.abs(u - lon - Math.round((u - lon) / 360) * 360) < .01 && Math.abs(v - lat) < .01);
+  }
+});
+
+test('Outdoor submits geographic cover at altitude and keeps the same dry/wet boundary after rebasing', staged, t => {
+  const { graphics, outdoor, shaders } = fixture(t);
+  const assets = { leaves: new GE.MeshStandardMaterial(), wood: new GE.MeshStandardMaterial() };
+  const scenery = createFlightScenery(GE, outdoor.studio.root, outdoor.lighting, assets);
+  t.after(() => { scenery.dispose(); assets.leaves.dispose(); assets.wood.dispose(); });
+  const tile = { level: 8, heights: new Int16Array(1089).fill(1130), water: new Uint8Array(1089) };
+  const geometry = makeElevationMesh(tile);
+  const draws = [[4982, -59311], [537192, -1432319]].map(([x, z]) => ({
+    mesh: graphics.mesh(geometry, true), model: pose([x, 0, z]),
+  }));
+  const city = prepareWorldBuildings('Seattle', [[1, 24, 'height', [[10, 18], [40, 18], [40, 42], [10, 42]]]],
+    { sample: () => 1130 });
+  const block = { mesh: graphics.mesh(city.mesh, true), model: pose([0, 0, 0]) };
+  const frame = { flight: { woodland: { region: 'conus', pages: [] }, blocks: [block] },
+    world: { landingSurfaces: [] }, player: { x: 0, z: 0, y: 8500 } };
+  scenery.update(frame, null, true, new Set());
+  outdoor.prepare([...draws, block], { ...camera, materialOrigin: [0, 0] }, 0, frame, 320, 180);
+  const [rainier, canyon] = draws.map(({ mesh }) => outdoor.meshes.records.get(mesh).geometry.attributes);
+  assert.ok(rainier.landCover.getX(0) > .77 && canyon.landCover.getX(0) < .39);
+  assert.deepEqual(rainier.position.array, canyon.position.array, 'different cover must not change elevations');
+  assert.deepEqual(rainier.uv.array, canyon.uv.array, 'or the shoreline and relief');
+  outdoor.renderer.compile(outdoor.world, outdoor.eye);
+  assert.ok(shaders.some(({ stage, source }) => stage === 'VERTEX_SHADER' && source.includes('position.y, landCover')));
+  assert.ok(shaders.some(({ stage, source }) => stage === 'FRAGMENT_SHADER' && source.includes('sandstone') &&
+    source.includes('vElevation.w') && source.includes('#define USE_LOGARITHMIC_DEPTH_BUFFER') &&
+    source.includes('paving, urban * weight')), 'the land-cover shader must still receive mapped frontage and yard shade');
+  const rebased = graphics.mesh(geometry, true);
+  outdoor.prepare([{ mesh: rebased, model: pose([886, 0, 81]) }], { ...camera, materialOrigin: [4096, -59392] },
+    0, frame, 320, 180);
+  assert.deepEqual(outdoor.meshes.records.get(rebased).geometry.attributes.landCover.array, rainier.landCover.array);
 });
 
 test('a terrain LOD join keeps its signed elevations but lights as ground on either side', staged, t => {

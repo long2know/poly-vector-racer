@@ -47,11 +47,15 @@ export class ForestLayer {
       .map(runway => ({ ...runway, sin: Math.sin(runway.heading), cos: Math.cos(runway.heading) }));
   }
 
-  excluded(x, z) {
-    return this.cities.some(city => Math.hypot(x - city.x, z - city.z) < 2600) || this.runways.some(runway => {
+  excluded(x, z, radius = 0) {
+    return this.cities.some(city => Math.hypot(x - city.x, z - city.z) < 2600 + radius) || this.runwayExcluded(x, z, radius);
+  }
+
+  runwayExcluded(x, z, radius) {
+    return this.runways.some(runway => {
       const dx = x - runway.centerX, dz = z - runway.centerZ;
-      return Math.abs(dx * runway.cos - dz * runway.sin) < runway.width / 2 + 260 &&
-        Math.abs(dx * runway.sin + dz * runway.cos) < runway.length / 2 + 280;
+      return Math.abs(dx * runway.cos - dz * runway.sin) < runway.width / 2 + 260 + radius &&
+        Math.abs(dx * runway.sin + dz * runway.cos) < runway.length / 2 + 280 + radius;
     });
   }
 
@@ -122,9 +126,9 @@ export class ForestLayer {
     }
     this.count = 0;
     const draws = [];
-    for (const { count, mesh, offset } of this.patches.values()) if (mesh) {
+    for (const { count, mesh, offset, tile } of this.patches.values()) if (mesh) {
       this.count += count;
-      draws.push({ mesh, offset, shadow: false });
+      draws.push({ mesh, offset, shadow: false, forestTile: tile });
     }
     return draws;
   }

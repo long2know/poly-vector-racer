@@ -93,6 +93,7 @@ export class WorldAtlasScene extends FlightScene {
     this.seams = new Map();
     this.seamTargets = new Map();
     this.chunks = new Map();
+    this.indexed = [];
     this.overlays = new Map();
     this.overlayTargets = new Map();
     this.overlayHolds = new Map();
@@ -150,7 +151,7 @@ export class WorldAtlasScene extends FlightScene {
     this.updateLabelPoints(now, changed || newFeatures);
 
     const modelAt = tile => pose([localX(tile.x + tileSpan(tile) / 2) - tileSpan(tile) / 2, 0, tile.z - oz]);
-    const draws = [], blocks = [];
+    const draws = [], blocks = [], pages = this.graphics.requestedStyle !== 'polygonal' && [];
     let renderedRoadMeshes = 0, renderedFeatures = 0, buildings = 0, trees = 0, sceneryMeshes = 0;
     const appendOverlay = (record, model) => {
       const overlay = this.overlays.get(record);
@@ -170,13 +171,22 @@ export class WorldAtlasScene extends FlightScene {
     };
     for (const record of this.active) {
       const model = modelAt(record.tile);
-      draws.push({ mesh: record.mesh, model, shadow: false });
+      const draw = { mesh: record.mesh, model, shadow: false };
+      draws.push(draw);
       if (!this.blockedOverlays.has(record)) appendOverlay(record, model);
       const scenery = this.sceneryVisible && this.scenery.get(record);
+      const native = pages && record.tile.step <= 128 && [];
       if (scenery?.mesh) {
-        draws.push({ mesh: scenery.mesh, model, shadow: false, atlasScenery: true });
+        const grove = { mesh: scenery.mesh, model, shadow: false, atlasScenery: true };
+        draws.push(grove);
+        if (native) native.push(grove);
         trees += scenery.trees;
         sceneryMeshes++;
+      }
+      if (native) {
+        const parts = this.overlayTargets.get(record);
+        const ready = parts && !this.blockedOverlays.has(record) && this.overlayReady(record, parts);
+        pages.push({ tile: record.tile, draw, native, streets: ready ? this.overlays.get(record).streets : null });
       }
       for (const seam of record.edges ?? []) if (seam?.mesh)
         draws.push({ mesh: seam.mesh, model, shadow: false });
@@ -197,6 +207,8 @@ export class WorldAtlasScene extends FlightScene {
     frame.outdoor.player = aircraft;
     frame.outdoor.materialOrigin = this.origin;
     frame.outdoor.flight.blocks = blocks;
+    if (pages) frame.outdoor.flight.woodland = { region: 'atlas', pages, runways: navigation.landingSurfaces,
+      parts: this.indexed, mapRoads: this.mapRoads };
     this.flushRetired(budget);
     const milliseconds = Math.max(0, performance.now() - now - transportMilliseconds);
     this.renderWork = {
@@ -359,6 +371,8 @@ export class WorldAtlasScene extends FlightScene {
       const result = budget.advance(job.work, 315, .7);
       if (result) { job.index = result; job.work = null; changed = true; }
     }
+    if (changed) this.indexed = [...current.values()].flatMap(value => value.index ? [value.index] : [])
+      .sort((a, b) => a.chunk.key.localeCompare(b.chunk.key));
     return changed;
   }
 
@@ -366,8 +380,7 @@ export class WorldAtlasScene extends FlightScene {
     if (changed) {
       const needsResampling = layer => layer.sampleBounds &&
         this.groundChanges.some(bounds => touchesSamples(bounds, layer.sampleBounds));
-      const indexed = [...this.chunks.values()].flatMap(value => value.index ? [value.index] : [])
-        .sort((a, b) => a.chunk.key.localeCompare(b.chunk.key));
+      const indexed = this.indexed;
       const targets = new Map(), nearest = this.active.map(record => [record, distanceToBounds(record.bounds, this.x, this.z)])
         .sort((a, b) => a[1] - b[1]);
       for (const [record] of nearest) {
@@ -411,7 +424,7 @@ export class WorldAtlasScene extends FlightScene {
           bounds[2] = Math.max(bounds[2], x); bounds[3] = Math.max(bounds[3], z);
           const adjacent = this.groundAt(x, z);
           return adjacent ? sampleAtlasTile(adjacent, wrapAtlasX(x - adjacent.x), z - adjacent.z) : null;
-        });
+        }, true);
         this.overlayJob = job;
         break;
       }
@@ -420,7 +433,7 @@ export class WorldAtlasScene extends FlightScene {
     if (!job) return;
     job.built ??= budget.advance(job.work, 240, 1.2);
     if (!job.built) return;
-    const { record, parts, meshes } = job, { vertices, lineFloats, buildings } = job.built;
+    const { record, parts, meshes } = job, { vertices, lineFloats, buildings, streets } = job.built;
     if (job.uploadedFloats < vertices.length) {
       const end = Math.min(vertices.length, job.uploadedFloats + uploadFloats);
       const mesh = budget.upload(this.graphics, { vertices: vertices.subarray(job.uploadedFloats, end) });
@@ -433,7 +446,7 @@ export class WorldAtlasScene extends FlightScene {
     const previous = this.overlays.get(record);
     if (previous) this.retired.push(...previous.meshes);
     this.overlays.set(record, { parts, meshes, roadMeshes: Math.ceil(lineFloats / uploadFloats),
-      buildings, sampleBounds: job.sampleBounds });
+      buildings, streets, sampleBounds: job.sampleBounds });
     this.overlayJob = null;
   }
 
@@ -471,8 +484,7 @@ export class WorldAtlasScene extends FlightScene {
       this.sceneryZ = sz;
       const targets = new Map();
       if (visible) {
-        const parts = [...this.chunks.values()].flatMap(value => value.index ? [value.index] : [])
-          .sort((a, b) => a.chunk.key.localeCompare(b.chunk.key));
+        const parts = this.indexed;
         const mapped = parts.filter(part => part.scenery.plantBounds);
         const range = balanced ? 3300 : 5500, limit = balanced ? 8 : 18, nearest = [];
         if (mapped.length) for (const record of this.active) {
@@ -648,6 +660,7 @@ export class WorldAtlasScene extends FlightScene {
     this.scenery.clear();
     this.sceneryTargets.clear();
     this.chunks.clear();
+    this.indexed = [];
     this.groundJob = null;
     this.overlayJob = null;
     this.sceneryJob = null;
