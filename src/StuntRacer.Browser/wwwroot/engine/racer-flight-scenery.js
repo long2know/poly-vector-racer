@@ -63,11 +63,12 @@ export function buildRangeTarget(GE, finishes, kind, lit) {
 const digits = ['abcdef', 'bc', 'abged', 'abgcd', 'fgbc', 'afgcd', 'afgecd', 'abc', 'abcdefg', 'abcdfg'];
 const segments = { a: [0, 1], b: [.5, .5], c: [.5, -.5], d: [0, -1], e: [-.5, -.5], f: [-.5, .5], g: [0, 0] };
 
-function paintApproach({ width, length, heading }, mark) {
+function paintApproach({ width, length, heading }, mark, stencil) {
   for (const end of sides) {
     const course = ((Math.round(heading * 18 / Math.PI) + (end === 1 ? 18 : 0)) % 36 + 36) % 36 || 36;
     const number = String(course).padStart(2, '0'), size = Math.min(width / 9, length / 50);
-    for (const [i, digit] of [...number].entries()) for (const key of digits[digit]) {
+    if (stencil) stencil(number, end);
+    else for (const [i, digit] of [...number].entries()) for (const key of digits[digit]) {
       const [x, z] = segments[key];
       mark(-end * size * ((i - .5) * 1.58 + x), end * (length / 2 - Math.min(171, length * .27) - z * size),
         size * (x ? .2 : 1.2), size * (x ? 1.18 : .22));

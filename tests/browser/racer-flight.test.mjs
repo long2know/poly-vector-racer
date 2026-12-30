@@ -298,6 +298,32 @@ test('Original Outdoor builds a glazed tower at the surveyed site and releases i
   scene.dispose();
 });
 
+test('Original wear follows the actual pad corners below the paint and casts apron shadows down-sun', staged, t => {
+  const { art, graphics, root, show } = fixture(t), world = originalAirfield();
+  const strip = world.landingSurfaces[0], pad = world.sourceWorld.surfaces.find(s => s.kind === 'runway');
+  pad.vertices[1] = pointOn(strip, -strip.width / 2 + 1.5, strip.length / 2 - 2);
+  const scene = new FlightScene(graphics, world);
+  show(scene, state());
+  const wear = root.getObjectByName('Flight / runway wear'), p = new GE.Vector3();
+  for (const [i, original] of pad.vertices.entries()) {
+    p.fromBufferAttribute(wear.geometry.attributes.position, i).applyMatrix4(wear.matrixWorld);
+    near(p.x, original.x); near(-p.z, original.z);
+    assert.ok(p.y > original.y && p.y < .052, 'wear must not obscure the raised native centreline');
+  }
+  assert.ok(wear.receiveShadow && !wear.material.depthWrite, 'keep aircraft shadows and native depth');
+  const shadow = wear.parent.getObjectByName('Flight / apron shadows');
+  const { plot } = planOriginalFlight(world).fields[0];
+  const besideHangar = offset => pointOn(strip, plot.side * (strip.width / 2 + 193), plot.along + 165 + offset);
+  assert.ok(surfaceBelow(shadow, besideHangar(34)) > 0, 'the roof casts past its down-sun gable');
+  assert.equal(surfaceBelow(shadow, besideHangar(-34)), undefined, 'do not mirror the shadow across the hangar');
+  let released = 0;
+  for (const resource of [wear.material, wear.material.map, shadow.geometry, shadow.material])
+    resource.addEventListener('dispose', () => released++);
+  art.dispose();
+  assert.equal(released, 4);
+  scene.dispose();
+});
+
 test('Original Outdoor dresses rotated intersecting strips without redrawing the pads or burying the activity apron', staged, t => {
   const { art, root, graphics, assets, show } = fixture(t), world = originalAirfield();
   const scene = new FlightScene(graphics, world), [first, second] = world.landingSurfaces;
