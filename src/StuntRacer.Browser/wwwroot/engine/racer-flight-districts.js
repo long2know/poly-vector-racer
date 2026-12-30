@@ -1,4 +1,4 @@
-import { clamp, mix } from './math.js';
+import { clamp, mix, random } from './math.js';
 
 const { abs, cos, hypot, max, min, PI, sin } = Math;
 const sides = [-1, 1];
@@ -20,7 +20,7 @@ function bend(points) {
 export function dressDistrict(GE, island, sites, kind, batch, rng) {
   const { height: y, width, length } = island;
   const { houses, roofs, glass, drums, lanes, crops, facades, shade, cast, open } = batch;
-  const paint = new GE.Color(), trees = [], corridors = [], occupied = [], fields = [], fronts = [];
+  const paint = new GE.Color(), trees = [], corridors = [], occupied = [], fields = [], fronts = [], plots = [];
   const plaster = [0xc8b99d, 0xe0d6bf, 0xb6b6a9, 0x9b7463, 0x94a4a6];
   const tile = [0xb25838, 0x6f7776, 0x914930, 0x49555c, 0xc47443, 0x9b6652];
   const pick = colors => colors[Math.floor(rng() * colors.length)];
@@ -137,27 +137,34 @@ export function dressDistrict(GE, island, sites, kind, batch, rng) {
     const a = .5 * (w * abs(c) + d * abs(s)) + 1.1, b = .5 * (w * abs(s) + d * abs(c)) + 1.1;
     if (!clear(x, z, a, b)) return false;
     occupied.push([x, z, a + 2, b + 2]);
-    houses.add(x, y + h * .5, z, w, h, d, pick(plaster), angle);
-    roofs.add(x, y + h, z, w + 1.8, min(5, d * .25), d + 1.6, roof, angle);
+    const wall = pick(plaster), cross = w < 32 && sin(3.2 * x + z) > .48;
+    const age = .5 + .5 * cos(x - .71 * z), rise = min(6, d * (.17 + age * .2));
+    const detailed = kind === 'strip' || kind === 'bay' && z < -2130 && abs(x) < 1160 || kind === 'duel' && z < -175;
+    houses.add(x, y + h * .5, z, w, h, d, wall, angle);
+    if (cross) roofs.add(x, y + h, z, d + 1.6, rise, w + 1.8, roof, angle + PI / 2);
+    else roofs.add(x, y + h, z, w + 1.8, rise, d + 1.6, roof, angle);
     if (w > 36) glass.add(x, y + h * .61, z, w + .18, h * .21, d + .18, 0x42575b, angle);
     else for (const side of sides) {
       const floors = h > 8 ? 2 : 1;
       for (let level = 0; level < floors; level++) for (let i = -2; i <= 2; i++) {
         const door = !level && !i, end = abs(i) === 2;
+        const tint = door ? (cross ? 0x305d57 : 0x633831) : age > .5 ? 0x354550 : 0x496766;
         facades.grid(1, 1, (u, v) => {
-          const along = (u - .5) * min(2.9, w * .15);
+          const along = (u - .5) * min(3.8, w * (door ? .14 : .104 + .093 * age));
           const dx = end ? (w / 2 + .065) * Math.sign(i) : i * w * .314 + along;
           const dz = end ? d * .21 * side + along : side * (d / 2 + .065);
           const above = h / floors * (level + (door ? .69 * v : .28 + .39 * v));
-          return [x + dx * c - dz * s, y + above, z + dx * s + dz * c, u, v, paint.setHex(door ? 0x5a3c31 : 0x344b56)];
+          return [x + dx * c - dz * s, y + above, z + dx * s + dz * c, u, v, paint.setHex(tint)];
         });
       }
     }
-    if (d < 22 && rng() < .65)
-      houses.add(x + c * w * .28, y + h + d * .23, z + s * w * .28, 1.6, 4.6, 1.8, 0xbba78f, angle);
+    if (d < 22 && rng() < .65) {
+      const along = cross ? 0 : w * .28, across = cross ? d * .21 : 0;
+      houses.add(x + c * along - s * across, y + h + rise * .92, z + s * along + c * across, 1.6, 4.6, 1.8, 0xbba78f, angle);
+    }
     shade(x, z, w * .91);
-    cast(x, z, w + 1, d + 1, h + min(3, d * .12), angle);
-    return true;
+    cast(x, z, w + 1, d + 1, h + rise * .49, angle, detailed);
+    return { x, z, w, d, h, angle, wall, roof, cross, rise, detailed };
   }
 
   function belfry(x, z) {
@@ -248,15 +255,87 @@ export function dressDistrict(GE, island, sites, kind, batch, rng) {
       if (rng() > housing) continue;
       const w = 15 + 11 * rng(), d = 11 + 7 * rng(), set = edge + d / 2 + 12 + 9 * rng();
       const u = x + t * c, v = z + t * s, px = u - set * s * side, pz = v + set * c * side;
-      if (!cottage(px, pz, w, d, 6 + Math.floor(3 * rng()) * 3.5, angle)) continue;
-      const length = set - edge - d / 2;
-      houses.add(px + (d + length) * .5 * s * side, y + .012, pz - (d + length) * .5 * c * side,
-        rng() < .4 ? w * .75 : 4.4, .022, length, 0xc2b296, angle);
+      const home = cottage(px, pz, w, d, 6 + Math.floor(3 * rng()) * 3.5, angle);
+      if (!home) continue;
+      plots.push({ ...home, side, front: set - edge, court: rng() < .4 });
       trees.push([px + 15 * c + d * s * side, pz + 15 * s - d * c * side, 12 + rng() * 9, 'cypress']);
       if (rng() > .41) trees.push([px - (d + 9) * s * side, pz + (d + 9) * c * side, 14 + rng() * 11, 'oak']);
     }
   }
-  return { trees, clear, corridors };
+  const gardens = gardenPlots(kit, plots, clear);
+  // Broken, low hedges follow the outside of the actual planted polygon,
+  // rather than running across the crops at rectangular parcel edges.
+  const wild = random(725);
+  for (const { x, z, lines } of fields) {
+    if (bay && abs(x) > 800 || duel && z > -470) continue;
+    const edge = lines[Math.floor(wild() * lines.length)];
+    const span = hypot(edge.nx, edge.nz), c = -edge.nz / span, s = edge.nx / span;
+    for (let t = 8; t < span - 5; t += 4 + 2 * wild()) {
+      const lush = .5 + .33 * cos(t * .083) + .17 * sin(.17 * t + x);
+      if (wild() > lush + .15) continue;
+      const a = edge.x + t * c + 6 * s, b = edge.z + t * s - 6 * c;
+      if (clear(a, b, 4)) gardens.push({ x: a, z: b, w: 3.4, h: 2 + 6 * lush, angle: Math.atan2(s, c), tint: 0xbac98e });
+    }
+  }
+  return { trees, clear, corridors, gardens };
+}
+
+// Work in the house frame with the gate at negative depth. The garden
+// seed is independent: changing a window must not regrow the forest.
+function gardenPlots({ y, yards, paint, houses, roofs, facades, cast, open }, plots, clear) {
+  const gardens = [], rng = random(5701);
+  const lawns = [0x748e5a, 0x8d995c, 0xafab71, 0x65805a, 0x91906a];
+  for (const { x, z, w, d, h, angle, wall, roof, side, front, court, cross, rise, detailed } of plots) {
+    const c = side * cos(angle), s = side * sin(angle);
+    const at = (u, v) => [x + c * u - s * v, z + s * u + c * v];
+    const point = (u, v, lift, tint, sun) => {
+      const [a, b] = at(u, v);
+      return [a, y + lift, b, a / 7, b / 7, paint.setHex(tint).multiplyScalar(sun)];
+    };
+    const half = min(14.7, w / 2 + 2.2 + 3.4 * rng()), back = d / 2 + 6 + 9 * rng();
+    const gate = (rng() < .5 ? -1 : 1) * w * (.1 + .16 * rng()), skew = .82 + .21 * rng();
+    const lawn = lawns[Math.floor(rng() * lawns.length)];
+    const room = sides.every(k => open(...at(k * half, -front), .2) && open(...at(k * half * skew, back), .2));
+    if (room) {
+      const n = detailed ? 2 : 1;
+      yards.grid(n, n, (u, v) => point((2 * u - 1) * half * mix(1, skew, v), mix(-front, back, v),
+        .006, lawn, u === .5 && v === .5 ? .42 : .76 + .39 * rng()));
+    }
+    const gravel = court ? 0xb6ab93 : rng() < .5 ? 0xb99976 : 0xcbc1a6;
+    const throat = 1.45 + 1.4 * rng(), porch = court ? w * .35 : 1.6 + rng();
+    yards.grid(1, detailed ? 2 : 1, (u, v) => point(gate * (1 - v ** 2) + (2 * u - 1) * mix(throat, porch, v),
+      mix(-front - .63, -d / 2, v), .019, gravel, 1.13 - .34 * v));
+    if (!room || !detailed) continue;
+    const k = -Math.sign(gate);
+    if (court) {
+      const [a, b] = at(.27 * w * k, -d / 2 - .45), wide = .38 * w, eave = min(4.9, .65 * h);
+      houses.add(a, y + eave / 2, b, wide, eave, 3.9, wall, angle);
+      roofs.add(a, y + eave, b, 5.1, eave * .35, wide + .73, roof, angle + PI / 2);
+      cast(a, b, wide, 4.3, eave, angle);
+      facades.grid(1, 1, (u, v) => point(.27 * w * k + (u - .5) * wide * .77, -d / 2 - 2.46,
+        eave * (.28 + .46 * v), 0x365259, 1));
+    } else {
+      const cloth = cross ? 0x647f70 : 0xa55037;
+      facades.grid(6, 1, (u, v, i, j) => point((u - .5) * w * .64, -d / 2 - .09 - v * 2.85,
+        h / (h > 8 ? 2 : 1) * .79 - v * .97, j % 2 ? 0xe7d3a7 : cloth, 1));
+    }
+    if (!cross && rng() < .44) {
+      for (const sign of sides) facades.grid(1, 1, (u, v) => {
+        const depth = (d + 1.6) * (v * .21 - .34);
+        return point((u - .5 + sign * .56) * w * .18, depth, h + rise * (1 + 2 * depth / (d + 1.6)) + .09,
+          0x344751, .82 + .34 * v);
+      });
+    }
+    // Low broken garden hedges flank the gate; leave the walks open.
+    const end = front - d / 2 - 3, hedge = rng() < .5 ? 0xe2e3ab : 0xaeca93;
+    for (let t = 4; t < end; t += 2.4 + 1.2 * rng()) {
+      const [a, b] = at(k * (half - 2.3 + rng() * .7), -front + t);
+      if (clear(a, b, 2.9)) gardens.push({ x: a, z: b, w: 2.5, h: 2.3 + 1.4 * rng(), angle: angle + PI / 2, tint: hedge });
+    }
+    const [a, b] = at(.24 * w * k, back - 3);
+    if (clear(a, b, 4.3)) gardens.push({ x: a, z: b, w: 3.8, h: 5.7 + 2.2 * rng(), angle, tint: 0xe0d595 });
+  }
+  return gardens;
 }
 
 function amberline({ road, stand, ridge, hedge, field, cottage, belfry, silo, houses, y }) {

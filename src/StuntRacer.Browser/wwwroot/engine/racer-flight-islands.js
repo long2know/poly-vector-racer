@@ -46,8 +46,9 @@ function instances(GE, parent, name, geometry, material) {
       matrix.scale(size.set(w, h, d)).setPosition(x, y, -z);
       items.push({ matrix, color, gain });
     },
-    finish() {
+    finish(order) {
       if (!items.length) return;
+      if (order) shuffle(items, order);
       const mesh = new GE.InstancedMesh(geometry, material, items.length);
       mesh.name = `Flight / ${name}`;
       for (const [i, item] of items.entries()) {
@@ -120,6 +121,7 @@ function coast(GE, group, island, base, kind, m, stones, rng, foliage) {
     [.32, 0x36afa7, .71], [.49, 0x5ac5b3, .73], [.52, 0xecffff, .86], [.549, 0x4bb6ad, .61],
     [.76, 0x168f9d, .48], [1, 0x267e97, 0]];
   const ink = new GE.Color(), lichen = new GE.Color(0x505736);
+  const sand = [0x917452, 0xebd49c, 0xd0b979, 0xada363].map(tint => new GE.Color(tint));
   for (const side of sides) for (const north of [false, true]) {
     const span = north ? width : length, edge = (north ? length : width) / 2;
     const harbor = kind === 'bay' && side < 0 && north;
@@ -131,28 +133,41 @@ function coast(GE, group, island, base, kind, m, stones, rng, foliage) {
       const a = i * span / count, fade = min(1, i / 4, (count - i) / 4);
       const furrow = fade * (.32 * sin(a * .085 + phase) + .23 * cos(.218 * a) + .42 * (rng() - .5));
       const seam = fade * (sin(.034 * a + phase) + .27 * sin(.112 * a) + .35 * furrow);
-      return { furrow, seam, fade };
+      // Sheltered crescents fan out *below* the native lip. Pull them
+      // back to the quay wherever a gangway or a mooring needs water.
+      const x = a - span / 2;
+      const room = harbor ? clamp(min(abs(x + 603) - 184, abs(abs(x) - 190) - 107,
+        abs(x - 697) - 259) / 51, 0, 1) : 1;
+      const beach = steep ? 0 : room * fade * clamp(.56 + .31 * sin(a * .013 + phase) + .28 * seam + .26 * furrow, .18, 1);
+      const spit = beach * (harbor ? 54 : 69) * (.91 + .33 * furrow);
+      const toe = steep ? .67 * ledge : ledge * (1.42 + .78 * furrow) + spit;
+      return { furrow, seam, fade, beach, spit, toe };
     });
     if (!steep) walls.grid(count, layers.length - 1, (u, v, i, j) => {
       const [t, tint] = layers[i], along = span * u;
-      const { furrow, seam, fade } = ribs[j];
-      const y = base + relief * (t + .094 * seam * sin(t * PI));
+      const { furrow, seam, fade, beach, spit } = ribs[j];
+      const y = base + relief * (t + (.094 * seam - .17 * beach) * sin(t * PI));
       const talus = max(0, 1 - t * (2.7 + seam));
-      const d = ledge * ((1 - t) ** .56 * (.65 + .78 * furrow + .13 * cos(24 * t)) + .64 * talus);
+      const d = ledge * ((1 - t) ** .56 * (.65 + .78 * furrow + .13 * cos(24 * t)) + .64 * talus) + spit * (1 - t) ** 1.23;
       const [x, z] = at(u, d);
       ink.setHex(tint).lerp(lichen, max(0, .48 * seam + .28 * cos(.18 * along + 5 * t)));
-      ink.multiplyScalar(.86 + .37 * furrow + .3 * rng() * fade);
-      return [x, y, z, (along + y * .13) / 14, y / 14, ink];
+      ink.lerp(sand[i], Math.sqrt(beach)).multiplyScalar(.86 + .37 * furrow + .3 * rng() * fade);
+      return [x, y, z, (along + y * .13) / 14, (y - d) / 14, ink];
+    });
+    if (harbor) breakers.grid(count, 2, (u, v, i, j) => {
+      const { beach, seam } = ribs[j], [x, z] = at(u, -v * beach * (23 + 8 * seam));
+      return [x, height + .003, z, u, v, ink.setHex(i ? 0xbba267 : 0xe5d4a3), beach * (.77 - .77 * v)];
     });
     breakers.grid(count, wash.length - 1, (u, v, i, j) => {
       const [t, color, opacity] = wash[i], a = span * u;
-      const { fade, furrow } = ribs[j];
+      const { fade, furrow, beach, toe } = ribs[j];
       const swell = .49 * sin(.009 * a + phase) + .17 * cos(.027 * a) + .06 * furrow;
-      const shelter = harbor ? clamp((1080 - abs(a - width / 2)) / 90, 0, 1) : 0;
+      const shelter = harbor ? clamp((1080 - abs(a - width / 2)) / 90, 0, 1) * (1 - beach * .68) : 0;
       const reach = (width > 1800 ? 193 : 83) * (1 + fade * swell) * (1 - .89 * shelter);
-      const [x, z] = at(u, .67 * ledge + t * reach);
-      const foam = i === 5 ? clamp(.24 + .42 * cos(.052 * a + phase) + .21 * furrow, .04, .59) : 1;
-      return [x, base + .035, z, u, v, ink.setHex(color), opacity * foam * (.66 + .34 * rng()) * (1 - .73 * shelter)];
+      const [x, z] = at(u, toe + t * reach);
+      const foam = i === 5 ? clamp(.24 + .42 * cos(.052 * a + phase) + .21 * furrow, .04, .59) :
+        i === 1 ? clamp(.66 + .57 * furrow + .32 * sin(.092 * a), .16, 1) : 1;
+      return [x, base + .035, z, u, v, ink.setHex(color), opacity * foam * (.66 + .34 * rng()) * (1 - .56 * shelter)];
     });
     for (let i = 0; i < count; i += 4) {
       const u = min(1, (i + rng()) / count);
@@ -247,17 +262,24 @@ function groundPlan(GE, island, world, mesa, shadows) {
 
   // Sweep the roof over its footprint along Outdoor's daylight vector.
   // The real shadow camera only covers the immediate aircraft.
-  function cast(x, z, w, d, h, angle = 0) {
+  function cast(x, z, w, d, h, angle = 0, feather = false) {
     const ray = heading - angle;
     const dx = h * (.72 * cos(ray) - .506667 * sin(ray)), dz = h * (.72 * sin(ray) + .506667 * cos(ray));
     const u = Math.sign(dx) * w / 2, v = Math.sign(dz) * d / 2;
     const outline = [[-u, -v], [u, -v], [-u, v], [u + dx, -v + dz], [-u + dx, v + dz], [u + dx, v + dz]];
-    shadows.grid(1, 2, (a, b, i, j) => {
-      const [p, q] = outline[2 * i + j];
+    function project(index, fade) {
+      let [p, q] = outline[index];
+      if (fade) {
+        const spread = min(1.6, h * .1) / Math.hypot(p - dx / 2, q - dz / 2);
+        p += (p - dx / 2) * spread;
+        q += (q - dz / 2) * spread;
+      }
       const ax = clamp(x + p * cos(angle) - q * sin(angle), -width / 2, width / 2);
       const az = clamp(z + p * sin(angle) + q * cos(angle), -length / 2, length / 2);
-      return [ax, height + .068, az, a, b, tint, .55 - .12 * b];
-    });
+      return [ax, height + .068, az, 0, 0, tint, fade ? 0 : .55 - .06 * Math.floor(index / 2)];
+    }
+    shadows.grid(1, 2, (a, b, i, j) => project(2 * i + j, false));
+    if (feather) shadows.grid(6, 1, (a, b, i, j) => project([0, 1, 3, 5, 4, 2, 0][j], i));
   }
   for (const other of higher) if (inside(island, other.centerX, other.centerZ, 0))
     cast(...local(other.centerX, other.centerZ), other.width, other.length, other.height - height, heading - other.heading);
@@ -273,7 +295,7 @@ function grove(GE, group, island, world, kind, plan, m, foliage, rng, shade) {
   const shadows = instances(GE, group, 'canopy shade', shadeDisc, m.surf);
   const bushes = instances(GE, group, 'woodland edge', crown, leaves);
   const green = [0xadcfc2, 0xd5edd1, 0xf1edcb, 0xb3e2cd, 0xf8f4cd, 0xe6e9c1];
-  const { trees, clear, local, corridors } = plan;
+  const { trees, clear, local, corridors, gardens } = plan;
   const mesa = kind === 'mesa';
   const cells = new Map(), roots = new Map();
   function drift(x, z, size) {
@@ -350,9 +372,10 @@ function grove(GE, group, island, world, kind, plan, m, foliage, rng, shade) {
   // Mix the accepted stands again after applying the inland cap. A
   // shorter Balanced prefix must not thin the coast first.
   for (const { x, z, h, w, pine, slim, near } of shuffle(shadowOrder, rng)) {
-    const a = rng() * PI * 2, rise = pine ? .34 + .19 * rng() : slim ? 0 : .11 * rng();
+    const a = rng() * PI * 2, rise = pine ? .26 + .28 * rng() : slim ? 0 : .19 * rng();
     const tint = slim ? 0x94bcc0 : green[Math.floor(rng() * green.length)];
-    canopy.add(x, height + h * rise, z, w, h * (1 - rise), w * .88, tint, a, 0, .96 + .45 * rng());
+    const depth = slim ? .92 : .81 + .15 * cos(x + z);
+    canopy.add(x, height + h * rise, z, w, h * (1 - rise), w * depth, tint, a, 0, .96 + .45 * rng());
     stems.add(x, height - .1, z, h * .022, h * (pine ? .82 : .68), h * .022, 0xecd6bc, a);
     if (rng() < (near ? .64 : .2)) {
       const u = x + cos(a) * w, v = z + sin(a) * w;
@@ -362,6 +385,8 @@ function grove(GE, group, island, world, kind, plan, m, foliage, rng, shade) {
       if (rng() < .53) drift(u + 4 * cos(a), v + 4 * sin(a), size * .49);
     }
   }
+  for (const { x, z, w, h, angle, tint } of gardens)
+    bushes.add(x, height - .18 * h, z, w, h, w * .7, tint, angle, 0, 1.24);
   // Nursery pines survive every quality change. Put their shade first,
   // then match the exact prefix of paired far crowns and trunks.
   const dir = Math.atan2(.506667, .72) + heading;
@@ -384,7 +409,8 @@ function grove(GE, group, island, world, kind, plan, m, foliage, rng, shade) {
     const mesh = layer.finish(), { center, radius } = mesh.boundingSphere;
     fringe.push({ mesh, radius, x: centerX + c * center.x - s * center.z, z: centerZ - s * center.x - c * center.z });
   }
-  return { mesh: canopy.finish(), stems: stems.finish(), shade: shadows.finish(), trees: tall.length, scrub: bushes.finish(), fringe };
+  return { mesh: canopy.finish(), stems: stems.finish(), shade: shadows.finish(), trees: tall.length,
+    scrub: bushes.finish(random(7417)), fringe };
 }
 
 export function buildFlightIslands(GE, world, lots, assets) {
@@ -408,7 +434,9 @@ export function buildFlightIslands(GE, world, lots, assets) {
     road: solid({ vertexColors: true, map: assets?.gravel ?? null }),
     surf: new GE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false,
       side: GE.DoubleSide, forceSinglePass: true }),
-    stone: solid({ flatShading: true }), glass: solid({ roughness: .33, metalness: .26 }), timber: solid({}),
+    stone: solid({ vertexColors: true, flatShading: true, map: assets?.plaster ?? null,
+      color: assets?.plaster ? new GE.Color(1.98, 1.96, 1.94) : 0xffffff }),
+    glass: solid({ roughness: .33, metalness: .26 }), timber: solid({}),
   };
   const response = GE.makeResponse(383, 'plaster', 2), weather = GE.makeWeather(424, 2);
   response.repeat.set(5, 5);
@@ -419,6 +447,14 @@ export function buildFlightIslands(GE, world, lots, assets) {
   GE.applyOutdoorResponse(m.road, response, weather, .29);
   const cube = new GE.BoxGeometry(), rock = new GE.SphereGeometry(1, 5, 3);
   const roof = hipRoof(GE), drum = new GE.CylinderGeometry(1, 1, 1, 14);
+  for (const shape of [cube, drum]) {
+    const vertices = shape.attributes.position, tones = new GE.Float32BufferAttribute(vertices.count * 3, 3);
+    for (let i = 0; i < vertices.count; i++) {
+      const tone = vertices.getY(i) < 0 ? .6 : 1.04;
+      tones.setXYZ(i, tone, tone, tone);
+    }
+    shape.setAttribute('color', tones);
+  }
   const shadeDisc = new GE.CircleGeometry(1, 6).rotateX(-PI / 2);
   const alpha = new GE.Float32BufferAttribute(shadeDisc.attributes.position.count * 4, 4);
   for (let i = 0; i < alpha.count; i++) alpha.setXYZW(i, 1, 1, 1, i ? 0 : .64);
@@ -446,6 +482,7 @@ export function buildFlightIslands(GE, world, lots, assets) {
       glass: instances(GE, parent, 'ribbon windows', cube, m.glass),
       drums: instances(GE, parent, 'silos and lanterns', drum, m.stone),
       lanes: sheet(GE, parent, 'island lanes', m.road),
+      yards: sheet(GE, parent, 'garden courts and walks', m.road),
       crops: sheet(GE, parent, 'cultivated fields', m.turf),
       shadows: sheet(GE, parent, 'district shadows', m.surf, true),
       marine: sheet(GE, parent, 'marina hulls and sails', m.marine),

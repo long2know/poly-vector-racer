@@ -120,6 +120,16 @@ test('Bay breakwaters remain below the deck; farm roads and fields stay clear of
     if (marina.getZ(i) > 3200 && marina.getY(i) > 20) sails = true;
   }
   assert.ok(waterline && sails, 'hulls should sit in the sea, with tall sails outside the basin');
+  const shore = bay.group.getObjectByName('Flight / rock strata');
+  const bankAt = (x, distance) => {
+    const hits = [], origin = new GE.Vector3(x, 9, 3000 + distance);
+    shore.raycast({ ray: { origin, direction: new GE.Vector3(0, -1, 0) }, near: 0, far: 9 }, hits);
+    return hits[0]?.point.y;
+  };
+  const beach = bankAt(0, 24);
+  assert.ok(beach > 0 && beach < bankAt(0, 7) && beach < 8, 'the beach should slope out below the playable lip');
+  for (const x of [-718, -603, -488, -242, -143, 137, 238])
+    assert.equal(bankAt(x, 13), undefined, `sand blocked the moorings at ${x}`);
   const road = bay.group.getObjectByName('Flight / island lanes');
   for (let i = 0; i <= 20; i++) {
     const hits = [], origin = new GE.Vector3(-491 + 2.75 * i, 9, 2781 + 1.3 * i);
@@ -141,6 +151,39 @@ test('Bay breakwaters remain below the deck; farm roads and fields stay clear of
         `${name} on Amberline Strip`);
     }
   }
+});
+
+test('the Bay waterfront has planted courts, varied roof ridges and unobstructed walks', staged, t => {
+  const art = build(t, [rect(0, 0, 4000, 6000, 8)], rect(0, 0, 80, 3000, 8), true);
+  art.setQuality(true, 18, -2756);
+  const layer = name => art.group.getObjectByName(`Flight / ${name}`);
+  const yards = layer('garden courts and walks'), roofs = layer('hipped roofs'), hedge = layer('woodland edge');
+  const m = new GE.Matrix4(), origin = new GE.Vector3(), direction = new GE.Vector3(0, -1, 0);
+  function gardenAt(mesh, i) {
+    mesh.getMatrixAt(i, m);
+    origin.setFromMatrixPosition(m);
+    if (Math.abs(origin.x) > 860 || origin.z < 2220) return;
+    origin.y = 9;
+    const hits = [];
+    yards.raycast({ ray: { origin, direction }, near: 0, far: 1 }, hits);
+    return hits.sort((a, b) => a.distance - b.distance)[0]?.point.y;
+  }
+  let cottages = 0, porches = 0, cross = 0, planted = 0;
+  for (let i = 0; i < roofs.count; i++) {
+    if (!gardenAt(roofs, i)) continue;
+    const e = m.elements, ridge = Math.hypot(e[0], e[2]), depth = Math.hypot(e[8], e[10]);
+    if (ridge < 8) porches++;
+    else if (ridge < depth) cross++;
+    else cottages++;
+  }
+  assert.ok(porches > 15 && cross > 20 && cottages > 60, `roof profiles over real plots: ${porches}/${cross}/${cottages}`);
+  for (let i = 0; i < hedge.count; i++) {
+    const level = gardenAt(hedge, i);
+    if (!level) continue;
+    assert.ok(level < 8.014, `garden shrub ${i} obstructed a raised path`);
+    planted++;
+  }
+  assert.ok(planted > 150, `only ${planted} shrubs rooted in the waterfront gardens`);
 });
 
 test('balanced groves keep shade with the surviving trees and retire shared shapes only once', staged, t => {
