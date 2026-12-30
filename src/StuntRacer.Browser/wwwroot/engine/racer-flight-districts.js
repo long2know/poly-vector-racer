@@ -288,23 +288,33 @@ function gardenPlots({ y, yards, paint, houses, roofs, facades, cast, open }, pl
   for (const { x, z, w, d, h, angle, wall, roof, side, front, court, cross, rise, detailed } of plots) {
     const c = side * cos(angle), s = side * sin(angle);
     const at = (u, v) => [x + c * u - s * v, z + s * u + c * v];
-    const point = (u, v, lift, tint, sun) => {
+    const point = (u, v, lift, tint, sun, alpha = 1) => {
       const [a, b] = at(u, v);
-      return [a, y + lift, b, a / 7, b / 7, paint.setHex(tint).multiplyScalar(sun)];
+      return [a, y + lift, b, a / 7, b / 7, paint.setHex(tint).multiplyScalar(sun), alpha];
     };
     const half = min(14.7, w / 2 + 2.2 + 3.4 * rng()), back = d / 2 + 6 + 9 * rng();
     const gate = (rng() < .5 ? -1 : 1) * w * (.1 + .16 * rng()), skew = .82 + .21 * rng();
     const lawn = lawns[Math.floor(rng() * lawns.length)];
     const room = sides.every(k => open(...at(k * half, -front), .2) && open(...at(k * half * skew, back), .2));
     if (room) {
-      const n = detailed ? 2 : 1;
-      yards.grid(n, n, (u, v) => point((2 * u - 1) * half * mix(1, skew, v), mix(-front, back, v),
-        .006, lawn, u === .5 && v === .5 ? .42 : .76 + .39 * rng()));
+      // Carry the meadow into irregular plot margins. Only the more
+      // closely tended ground by the house takes the full garden tint.
+      const n = detailed ? 3 : 2;
+      yards.grid(n, n, (u, v) => {
+        const inset = abs(u - .5) * abs(v - .5) * (.76 + .56 * sin(x + 7 * u + 5 * v));
+        const along = (2 * u - 1) * half * mix(1, skew, v) * (1 - inset);
+        const depth = mix(-front, back, v) * (1 - inset * .69);
+        const edge = u === 0 || v === 0 || u === 1 || v === 1;
+        return point(along, depth, .006, lawn, .66 + .54 * rng(), edge ? 0 : .74);
+      });
     }
     const gravel = court ? 0xb6ab93 : rng() < .5 ? 0xb99976 : 0xcbc1a6;
     const throat = 1.45 + 1.4 * rng(), porch = court ? w * .35 : 1.6 + rng();
-    yards.grid(1, detailed ? 2 : 1, (u, v) => point(gate * (1 - v ** 2) + (2 * u - 1) * mix(throat, porch, v),
-      mix(-front - .63, -d / 2, v), .019, gravel, 1.13 - .34 * v));
+    yards.grid(detailed ? 3 : 1, detailed ? 2 : 1, (u, v, i, j) => {
+      const across = detailed ? [-1, -.74, .74, 1][j] : 2 * u - 1;
+      return point(gate * (1 - v ** 2) + across * mix(throat, porch, v), mix(-front - .63, -d / 2, v),
+        .019, gravel, 1.05 - .31 * v, detailed && abs(across) === 1 ? .08 : .89);
+    });
     if (!room || !detailed) continue;
     const k = -Math.sign(gate);
     if (court) {
@@ -329,8 +339,9 @@ function gardenPlots({ y, yards, paint, houses, roofs, facades, cast, open }, pl
     // Low broken garden hedges flank the gate; leave the walks open.
     const end = front - d / 2 - 3, hedge = rng() < .5 ? 0xe2e3ab : 0xaeca93;
     for (let t = 4; t < end; t += 2.4 + 1.2 * rng()) {
-      const [a, b] = at(k * (half - 2.3 + rng() * .7), -front + t);
-      if (clear(a, b, 2.9)) gardens.push({ x: a, z: b, w: 2.5, h: 2.3 + 1.4 * rng(), angle: angle + PI / 2, tint: hedge });
+      const [a, b] = at(k * (half - 2.9 + rng() * 1.1), -front + t);
+      if (clear(a, b, 2.9)) gardens.push({ x: a, z: b, w: 2.3 + .32 * cos(t), h: 2.4 + 2.4 * rng(),
+        angle: angle + PI / 2 + .32 * sin(x + t), tint: hedge });
     }
     const [a, b] = at(.24 * w * k, back - 3);
     if (clear(a, b, 4.3)) gardens.push({ x: a, z: b, w: 3.8, h: 5.7 + 2.2 * rng(), angle, tint: 0xe0d595 });

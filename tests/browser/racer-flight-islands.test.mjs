@@ -130,6 +130,16 @@ test('Bay breakwaters remain below the deck; farm roads and fields stay clear of
   assert.ok(beach > 0 && beach < bankAt(0, 7) && beach < 8, 'the beach should slope out below the playable lip');
   for (const x of [-718, -603, -488, -242, -143, 137, 238])
     assert.equal(bankAt(x, 13), undefined, `sand blocked the moorings at ${x}`);
+  const surf = bay.group.getObjectByName('Flight / shoals and breakers').geometry.attributes;
+  const outer = [];
+  for (let i = 0; i < surf.position.count; i++) {
+    const p = surf.position;
+    if (p.getZ(i) > 3000 && Math.abs(p.getX(i)) < 1800 && p.getY(i) < 1 && !surf.color.getW(i))
+      outer.push(p.getZ(i));
+  }
+  assert.ok(outer.length > 100 && Math.max(...outer) - Math.min(...outer) > 50, 'missing tapered swells outside the harbor');
+  for (let i = 1; i < outer.length - 1; i++)
+    assert.ok(Math.abs(outer[i] - (outer[i - 1] + outer[i + 1]) / 2) < 7, `offshore spike at sample ${i}`);
   const road = bay.group.getObjectByName('Flight / island lanes');
   for (let i = 0; i <= 20; i++) {
     const hits = [], origin = new GE.Vector3(-491 + 2.75 * i, 9, 2781 + 1.3 * i);
@@ -158,6 +168,15 @@ test('the Bay waterfront has planted courts, varied roof ridges and unobstructed
   art.setQuality(true, 18, -2756);
   const layer = name => art.group.getObjectByName(`Flight / ${name}`);
   const yards = layer('garden courts and walks'), roofs = layer('hipped roofs'), hedge = layer('woodland edge');
+  const { position, color } = yards.geometry.attributes;
+  let faded = 0, tinted = 0;
+  for (let i = 0; i < position.count; i++) {
+    if (position.getY(i) > 8.014) continue;
+    if (color.getW(i) < .1) faded++;
+    if (color.getW(i) > .5) tinted++;
+  }
+  assert.ok(yards.material.transparent && !yards.material.depthWrite && faded > 500 && tinted > 500,
+    'garden edges must blend into the meadow without hiding its texture or projected shadows');
   const m = new GE.Matrix4(), origin = new GE.Vector3(), direction = new GE.Vector3(0, -1, 0);
   function gardenAt(mesh, i) {
     mesh.getMatrixAt(i, m);

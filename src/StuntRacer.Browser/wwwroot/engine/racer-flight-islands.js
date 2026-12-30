@@ -117,9 +117,10 @@ function coast(GE, group, island, base, kind, m, stones, rng, foliage) {
   }
   const breakers = sheet(GE, group, 'shoals and breakers', m.surf, true);
   const layers = [[0, 0x324344], [.36, 0x726e63], [.78, 0x91846e], [1, 0x717155]];
-  const wash = [[0, 0x2b5e59, .9], [.055, 0xe3ffff, .96], [.093, 0x82cfbd, .86],
-    [.32, 0x36afa7, .71], [.49, 0x5ac5b3, .73], [.52, 0xecffff, .86], [.549, 0x4bb6ad, .61],
-    [.76, 0x168f9d, .48], [1, 0x267e97, 0]];
+  const wash = [[0, 0x446355, .74], [.034, 0x83a995, .75], [.072, 0x82b7a4, .67],
+    [.21, 0x539f97, .58], [.34, 0x459995, .51], [.36, 0x439795, .5], [.39, 0x409596, .48],
+    [.67, 0x328b96, .28], [1, 0x337e95, 0]];
+  const white = new GE.Color(0xe7fffa);
   const ink = new GE.Color(), lichen = new GE.Color(0x505736);
   const sand = [0x917452, 0xebd49c, 0xd0b979, 0xada363].map(tint => new GE.Color(tint));
   for (const side of sides) for (const north of [false, true]) {
@@ -138,9 +139,10 @@ function coast(GE, group, island, base, kind, m, stones, rng, foliage) {
       const x = a - span / 2;
       const room = harbor ? clamp(min(abs(x + 603) - 184, abs(abs(x) - 190) - 107,
         abs(x - 697) - 259) / 51, 0, 1) : 1;
-      const beach = steep ? 0 : room * fade * clamp(.56 + .31 * sin(a * .013 + phase) + .28 * seam + .26 * furrow, .18, 1);
-      const spit = beach * (harbor ? 54 : 69) * (.91 + .33 * furrow);
-      const toe = steep ? .67 * ledge : ledge * (1.42 + .78 * furrow) + spit;
+      const bank = .6 + .26 * sin(a * .013 + phase) + .13 * cos(.021 * a) + .08 * sin(.033 * a + phase);
+      const beach = steep ? 0 : room * room * (3 - 2 * room) * fade * clamp(bank, .2, 1);
+      const spit = beach * (harbor ? 53 : 63) * (.95 + .05 * furrow);
+      const toe = steep ? .67 * ledge : ledge * (1.42 + .26 * furrow) + spit;
       return { furrow, seam, fade, beach, spit, toe };
     });
     if (!steep) walls.grid(count, layers.length - 1, (u, v, i, j) => {
@@ -148,7 +150,7 @@ function coast(GE, group, island, base, kind, m, stones, rng, foliage) {
       const { furrow, seam, fade, beach, spit } = ribs[j];
       const y = base + relief * (t + (.094 * seam - .17 * beach) * sin(t * PI));
       const talus = max(0, 1 - t * (2.7 + seam));
-      const d = ledge * ((1 - t) ** .56 * (.65 + .78 * furrow + .13 * cos(24 * t)) + .64 * talus) + spit * (1 - t) ** 1.23;
+      const d = ledge * ((1 - t) ** .56 * (.65 + .26 * furrow + .13 * cos(24 * t)) + .64 * talus) + spit * (1 - t) ** 1.23;
       const [x, z] = at(u, d);
       ink.setHex(tint).lerp(lichen, max(0, .48 * seam + .28 * cos(.18 * along + 5 * t)));
       ink.lerp(sand[i], Math.sqrt(beach)).multiplyScalar(.86 + .37 * furrow + .3 * rng() * fade);
@@ -160,14 +162,17 @@ function coast(GE, group, island, base, kind, m, stones, rng, foliage) {
     });
     breakers.grid(count, wash.length - 1, (u, v, i, j) => {
       const [t, color, opacity] = wash[i], a = span * u;
-      const { fade, furrow, beach, toe } = ribs[j];
-      const swell = .49 * sin(.009 * a + phase) + .17 * cos(.027 * a) + .06 * furrow;
-      const shelter = harbor ? clamp((1080 - abs(a - width / 2)) / 90, 0, 1) * (1 - beach * .68) : 0;
-      const reach = (width > 1800 ? 193 : 83) * (1 + fade * swell) * (1 - .89 * shelter);
-      const [x, z] = at(u, toe + t * reach);
-      const foam = i === 5 ? clamp(.24 + .42 * cos(.052 * a + phase) + .21 * furrow, .04, .59) :
-        i === 1 ? clamp(.66 + .57 * furrow + .32 * sin(.092 * a), .16, 1) : 1;
-      return [x, base + .035, z, u, v, ink.setHex(color), opacity * foam * (.66 + .34 * rng()) * (1 - .56 * shelter)];
+      const { fade, furrow, toe } = ribs[j];
+      // The shallow shelf follows long swells, not every notch in the
+      // beach. Fade crests back into the water instead of punching gaps.
+      const swell = .19 * sin(.009 * a + phase) + .073 * cos(.019 * a);
+      const shelter = harbor ? clamp((1250 - abs(a - width / 2)) / 440, 0, 1) : 0;
+      const reach = (width > 1800 ? 152 : 80) * (1 + fade * swell) * (1 - .52 * shelter) * (.8 + .2 * fade);
+      const [x, z] = at(u, toe + t * max(12, reach - .8 * toe));
+      const foam = i === 5 ? .54 * cos(.039 * a + phase) + .23 * furrow - .13 :
+        i === 1 ? .49 + .41 * furrow + .38 * sin(.066 * a) : 0;
+      ink.setHex(color).lerp(white, clamp(foam, 0, 1) * (1 - .69 * shelter));
+      return [x, base + .035, z, u, v, ink, opacity * (.91 + .09 * rng()) * (1 - .49 * shelter)];
     });
     for (let i = 0; i < count; i += 4) {
       const u = min(1, (i + rng()) / count);
@@ -432,6 +437,7 @@ export function buildFlightIslands(GE, world, lots, assets) {
     cliff: solid({ vertexColors: true, map: assets?.gravel ?? null }),
     boulder: solid({ map: assets?.gravel ?? null, flatShading: true }),
     road: solid({ vertexColors: true, map: assets?.gravel ?? null }),
+    garden: solid({ vertexColors: true, map: assets?.gravel ?? null, transparent: true, depthWrite: false }),
     surf: new GE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false,
       side: GE.DoubleSide, forceSinglePass: true }),
     stone: solid({ vertexColors: true, flatShading: true, map: assets?.plaster ?? null,
@@ -482,7 +488,7 @@ export function buildFlightIslands(GE, world, lots, assets) {
       glass: instances(GE, parent, 'ribbon windows', cube, m.glass),
       drums: instances(GE, parent, 'silos and lanterns', drum, m.stone),
       lanes: sheet(GE, parent, 'island lanes', m.road),
-      yards: sheet(GE, parent, 'garden courts and walks', m.road),
+      yards: sheet(GE, parent, 'garden courts and walks', m.garden, true),
       crops: sheet(GE, parent, 'cultivated fields', m.turf),
       shadows: sheet(GE, parent, 'district shadows', m.surf, true),
       marine: sheet(GE, parent, 'marina hulls and sails', m.marine),
@@ -497,7 +503,10 @@ export function buildFlightIslands(GE, world, lots, assets) {
       return { ...lot, x, z };
     });
     const plan = dressDistrict(GE, island, sites, kind, { ...stock, ...ground, shade, sea: world.seaHeight }, rng);
-    for (const layer of Object.values(stock)) layer.finish();
+    for (const layer of Object.values(stock)) {
+      const node = layer.finish();
+      if (node && layer === stock.yards) node.renderOrder = -1; // Turfed plots below the projected shadows.
+    }
     stands.push(grove(GE, parent, island, world, kind, { ...plan, local: ground.local }, m, foliage, rng, shade));
   }
   let trees = 0, disposed = false;
