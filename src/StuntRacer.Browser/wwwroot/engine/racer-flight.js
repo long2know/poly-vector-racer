@@ -137,7 +137,12 @@ export function createRacerFlight(GE, { studio, root = studio.root, high = studi
       if (flight.flame) replaced.add(flight.flame);
       place(aircraft.gear, flight.gear);
       updateTraffic();
-      scenery.update(frame, eye, high);
+      const original = scenery.update(frame, eye, high);
+      if (original) {
+        // The native ground draw owns the water polygons, landing pads and paint.
+        replaced.add(original.base);
+        if (original.buildings) replaced.add(original.buildings);
+      }
       if (flight.islands) {
         replaced.add(flight.islands.ground);
         if (flight.islands.buildings) replaced.add(flight.islands.buildings);

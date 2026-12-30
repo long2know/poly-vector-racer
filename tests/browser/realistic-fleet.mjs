@@ -2,6 +2,8 @@
 //   EVIDENCE_VARIANT=realistic node tests/browser/realistic-fleet.mjs
 // Run polygonal second in the same fresh root. Use baseline only on the pre-fleet
 // build. EVIDENCE_BUNDLE verifies hosted bytes; EVIDENCE_SCENARIOS limits the routes.
+// STUNT_REQUIRE_ORIGINAL_FLIGHT=1 makes Original mandatory in a full run;
+// EVIDENCE_SCENARIOS=original runs just that route and also fails if unavailable.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -212,6 +214,8 @@ async function installProbe() {
     },
     sample(ground) {
       const d = stuntRacer.diagnostics();
+      const original = graphics.outdoor && frame?.flight?.original;
+      const replaced = draw => draw && graphics.outdoor.environment.replaces(draw);
       return { state: stuntRacer.observe(), camera, simulationSeconds, errors,
         gaps: ground && graphics.outdoor ? contacts() : undefined,
         world: scenery(d),
@@ -219,6 +223,8 @@ async function installProbe() {
           draws: d.engineDrawCalls, meshes: d.engineMeshDrawCalls, triangles: d.engineTriangles,
           submitted: d.submittedFrames, completed: d.completedFrames, pending: d.pendingFrames,
           engineCamera: d.engineCamera, outdoor: d.outdoor, camera: d.camera,
+          originalLayers: original ? { base: replaced(original.base), buildings: replaced(original.buildings),
+            ground: replaced(original.ground) } : undefined,
           vehicle: d.flightCamera ? d.worldAircraft?.id ?? frame?.flight?.id ?? null : d.vehicleStyle,
           track: d.selectedTrack, quality: d.quality, style: d.visualStyle, step: d.compatibility.simulationStepSeconds } };
     },
@@ -279,6 +285,16 @@ function verifyReceipt({ receipt: r, state: s, errors, gaps, camera, simulationS
     assert.equal(environment.aircraftId, vehicle ?? 'f18', `${name}: wrong airframe`);
     assert.equal(environment.mode, r.camera);
     assert.equal(environment.targets, s.flight.training?.props.length ?? Number(Boolean(s.flight.duel)));
+    if (track === 'flight:amiga-interceptor') {
+      assert.equal(environment.original?.active, true, `${name}: Original scenery absent or in fallback`);
+      const { terrain, structures } = environment.original;
+      assert.ok(environment.airfields > 0, `${name}: no active Original airfields`);
+      assert.ok(terrain?.parcels > 0 && terrain.shoreEdges > 0, `${name}: missing Original terrain or shoreline`);
+      for (const feature of ['towers', 'bridgeSpans', 'carriers'])
+        assert.ok(structures?.[feature] > 0, `${name}: missing Original ${feature}`);
+      assert.deepEqual(r.originalLayers, { base: true, buildings: true, ground: false },
+        `${name}: replace the base and scenery, not the native water, runway and paint`);
+    }
     if (r.camera === 'cockpit') {
       assert.equal(environment.instruments.gear, aircraft.gearDown, name);
       assert.equal(environment.instruments.speedKnots, s.flight.display?.speedKnots ?? Math.round(aircraft.speed * 1.943844),
@@ -359,6 +375,10 @@ async function exercise(call) {
   await wait(`${ready} && ${diag}.visualStyle === '${style}'`);
   const filter = env.EVIDENCE_SCENARIOS?.split(',');
   const available = initial.trackChoices.filter(t => t.available).map(t => t.id);
+  if (env.STUNT_REQUIRE_ORIGINAL_FLIGHT === '1') {
+    assert.ok(!filter || filter.includes('original'), 'STUNT_REQUIRE_ORIGINAL_FLIGHT requires the original scenario');
+    assert.ok(available.includes('flight:amiga-interceptor'), 'Original flight requires a configured external package');
+  }
   for (const id of available.filter(id => id.startsWith('source:')))
     profiles.push([`reference-${profiles.length}`, id, 'ev6']);
   for (const id of available) assert.ok(profiles.some(([, track]) => track === id), `Untested track ${id}`);

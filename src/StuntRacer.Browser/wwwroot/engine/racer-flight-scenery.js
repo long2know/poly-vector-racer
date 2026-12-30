@@ -2,6 +2,7 @@ import { surfaceFinish } from './graphics.js';
 import { lerp3 } from './math.js';
 import { sample, sides, tau, VehiclePart } from './racer-vehicle-mesh.js';
 import { buildFlightIslands } from './racer-flight-islands.js';
+import { buildOriginalFlight } from './racer-flight-original.js';
 
 export function buildRangeTarget(GE, finishes, kind, lit) {
   const b = new VehiclePart(GE, finishes), ivory = 0xf3f3dd, graphite = 0x334854;
@@ -62,11 +63,7 @@ export function buildRangeTarget(GE, finishes, kind, lit) {
 const digits = ['abcdef', 'bc', 'abged', 'abgcd', 'fgbc', 'afgcd', 'afgecd', 'abc', 'abcdefg', 'abcdfg'];
 const segments = { a: [0, 1], b: [.5, .5], c: [.5, -.5], d: [0, -1], e: [-.5, -.5], f: [-.5, .5], g: [0, 0] };
 
-function dressStrip(GE, m, surface, authored) {
-  const batch = new GE.DressingBatch(), group = new GE.Group();
-  const { width, length, heading } = surface, edge = width / 2;
-  const box = (mat, x, y, z, w, h, d) => batch.box(mat, [x, y, -z], [w, h, d], 0, 0, [w, d]);
-  const mark = (x, z, w, d) => box(m.paint, x, .084, z, w, .012, d);
+function paintApproach({ width, length, heading }, mark) {
   for (const end of sides) {
     const course = ((Math.round(heading * 18 / Math.PI) + (end === 1 ? 18 : 0)) % 36 + 36) % 36 || 36;
     const number = String(course).padStart(2, '0'), size = Math.min(width / 9, length / 50);
@@ -75,9 +72,19 @@ function dressStrip(GE, m, surface, authored) {
       mark(-end * size * ((i - .5) * 1.58 + x), end * (length / 2 - Math.min(171, length * .27) - z * size),
         size * (x ? .2 : 1.2), size * (x ? 1.18 : .22));
     }
+    if (length >= 800) for (const side of sides) for (const dz of [240, 302, 314])
+      mark(side * width * .26, end * (length / 2 - dz), size * .44, dz === 240 ? 31 : 5);
+  }
+}
+
+function dressStrip(GE, m, surface, authored) {
+  const batch = new GE.DressingBatch(), group = new GE.Group();
+  const { width, length, heading } = surface, edge = width / 2;
+  const box = (mat, x, y, z, w, h, d) => batch.box(mat, [x, y, -z], [w, h, d], 0, 0, [w, d]);
+  const mark = (x, z, w, d) => box(m.paint, x, .084, z, w, .012, d);
+  paintApproach(surface, mark);
+  for (const end of sides) {
     for (const side of sides) {
-      if (length >= 800) for (const dz of [240, 302, 314])
-        mark(side * edge * .52, end * (length / 2 - dz), size * .44, dz === 240 ? 31 : 5);
       for (const n of [.26, .48, .7, .92])
         box(end === 1 ? m.red : m.green, side * edge * n, .177, end * (length / 2 - .36), .82, .24, .5);
     }
@@ -205,7 +212,7 @@ function fitBuildings(GE, page, source, budget) {
 
 export function createFlightScenery(GE, root, lighting, assets, sourceFor) {
   const fields = new Map(), pages = new Map(), cube = new GE.BoxGeometry();
-  let landscape, activeWorld;
+  let landscape, activeWorld, originalError;
   const standard = (color, values) => new GE.MeshStandardMaterial({ color, ...values });
   const lamp = color => new GE.MeshBasicMaterial({ color, toneMapped: false });
   const m = {
@@ -237,8 +244,30 @@ export function createFlightScenery(GE, root, lighting, assets, sourceFor) {
       if (activeWorld !== world) {
         landscape?.dispose();
         landscape = null;
+        originalError = null;
         fields.forEach(removeField);
+        if (flight.original) pages.forEach(removePage);
         activeWorld = world;
+      }
+      const x = eye ? eye.position.x + materialOrigin[0] : player.x;
+      const z = eye ? materialOrigin[1] - eye.position.z : player.z;
+      if (flight.original) {
+        if (originalError) return;
+        try {
+          if (!landscape) {
+            landscape = buildOriginalFlight(GE, world, assets, m, paintApproach, flight.original.apron);
+            lighting?.bind(landscape.group);
+            root.add(landscape.group);
+          }
+          landscape.update(high, x, z);
+          return flight.original;
+        } catch (error) {
+          // A failed presentation layer must not suppress either native draw.
+          landscape?.dispose();
+          landscape = null;
+          originalError = error?.name || 'Error';
+          return;
+        }
       }
       if (flight.islands && !landscape) {
         landscape = buildFlightIslands(GE, world, flight.islands.lots, assets);
@@ -246,8 +275,6 @@ export function createFlightScenery(GE, root, lighting, assets, sourceFor) {
         root.add(landscape.group);
       }
       landscape?.setQuality(high);
-      const x = eye ? eye.position.x + materialOrigin[0] : player.x;
-      const z = eye ? materialOrigin[1] - eye.position.z : player.z;
       const distance = s => Math.hypot(s.centerX - x, s.centerZ - z, s.height - player.y);
       const fieldsInRange = flight.islands ? world.landingSurfaces : world.landingSurfaces.filter(s => s.width > 6 && s.length > 110 &&
         s.name !== 'Carrier deck' && distance(s) < (high ? 9500 : 6800))
@@ -293,7 +320,8 @@ export function createFlightScenery(GE, root, lighting, assets, sourceFor) {
     diagnostics() {
       let mappedDetails = 0;
       for (const { node } of pages.values()) mappedDetails += node.count;
-      return { airfields: fields.size, mappedDetails, ...landscape?.diagnostics() };
+      return { airfields: fields.size, mappedDetails, ...landscape?.diagnostics(),
+        ...(originalError && { original: { active: false, error: originalError } }) };
     },
     dispose() {
       landscape?.dispose();

@@ -655,6 +655,14 @@ relative vertices, linework and ground programs, with authored aircraft/cockpit,
 lighting, water and runway paint. It does not substitute Modern flight or an
 authored rectangular bay for original dynamics/terrain.
 
+In Original flight, **Realistic** adds authored coastal scenery, vegetation,
+airport services and detailed landmarks using the existing package. These
+visuals do not change the disk-derived landing surfaces or collision data.
+**Polygonal** is unchanged. With Original enabled on the test host, set
+`STUNT_REQUIRE_ORIGINAL_FLIGHT=1` for `node tests/browser/realistic-fleet.mjs`
+to require Original in a full run. Add `EVIDENCE_SCENARIOS=original` to test
+just that route.
+
 **Scope:** player aircraft Free Flight, not the complete historical game.
 Combat, AI aircraft, missions, ejection/seat simulation, original screens and
 audio are not ported. The source world contains 499 meshes and 7,883 faces across
