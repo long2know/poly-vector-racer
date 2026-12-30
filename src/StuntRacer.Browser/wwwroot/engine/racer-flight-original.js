@@ -1,5 +1,5 @@
 import { buildOriginalTerrain } from './racer-flight-original-terrain.js';
-import { buildOriginalStructures } from './racer-flight-original-structures.js';
+import { buildOriginalStructures, planOriginalAccess } from './racer-flight-original-structures.js';
 
 const { abs, cos, floor, max, min, sin } = Math;
 const sides = [-1, 1];
@@ -43,13 +43,13 @@ function spatialIndex(step) {
   };
 }
 
-function wetFootprint(vertices, x, z, r) {
+function footprint(vertices, x, z, r, enclosed = false) {
   let inside = false, a = vertices.at(-1);
   for (const b of vertices) {
     const dx = b.x - a.x, dz = b.z - a.z, px = x - a.x, pz = z - a.z;
     if ((a.z > z) !== (b.z > z) && px < dx * pz / dz) inside = !inside;
     const t = max(0, min(1, (px * dx + pz * dz) / (dx * dx + dz * dz || 1)));
-    if ((px - t * dx) ** 2 + (pz - t * dz) ** 2 <= r * r) return true;
+    if ((px - t * dx) ** 2 + (pz - t * dz) ** 2 <= r * r) return !enclosed;
     a = b;
   }
   return inside;
@@ -101,31 +101,55 @@ function taxiExits({ surface, plot, free }) {
 }
 
 export function planOriginalFlight(world, apron) {
-  const wet = spatialIndex(8192), occupied = spatialIndex(512);
+  const wet = spatialIndex(8192), occupied = spatialIndex(512), land = spatialIndex(2048);
   const water = world.sourceWorld.surfaces.filter(s => s.kind === 'water');
-  for (const { vertices } of water)
-    wet.add({ ...bounds(vertices), hit: (x, z, r) => wetFootprint(vertices, x, z, r) });
+  let waterLevel = world.seaHeight ?? 0;
+  for (const { vertices } of water) {
+    const area = bounds(vertices);
+    waterLevel = max(waterLevel, area.maxY);
+    wet.add({ ...area, hit: (x, z, r) => footprint(vertices, x, z, r) });
+  }
   const objects = world.sourceWorld.objects.map(mesh => {
     const suffix = mesh.name.match(/(\d+)$/);
     const object = { id: suffix ? Number(suffix[1]) : null, mesh, ...bounds(mesh.vertices) };
     const { minX, maxX, minY, maxY, minZ, maxZ } = object;
     // Ground-detail line beams can span an entire district.
     if (maxY - minY > 1)
-      occupied.add({ minX: minX - 12, maxX: maxX + 12, minZ: minZ - 12, maxZ: maxZ + 12 });
+      occupied.add({ owner: object, minX: minX - 12, maxX: maxX + 12, minZ: minZ - 12, maxZ: maxZ + 12 });
     return object;
   });
+  // The offshore green fans are raised land over a coarser water polygon,
+  // not the flat lettering/line details. Admit only a complete native fan,
+  // and only a footprint wholly inside its rim, never the bounding box.
+  const islets = objects.filter(({ id, mesh, minY, maxY }) => {
+    if ((id !== 37 && id !== 98) || minY !== maxY || minY <= waterLevel) return false;
+    const { vertices, faces } = mesh;
+    return vertices.length >= 3 && faces?.length === vertices.length - 2 && faces.every(({ vertices: face, colour }, i) =>
+      face.length === 3 && face.includes(0) && face.includes(i + 1) && face.includes(i + 2) &&
+      colour && colour[1] > max(colour[0], colour[2])) && vertices.every(p => wet.intersects(p.x, p.z, 0));
+  });
+  for (const island of islets) {
+    island.hit = (x, z, r) => footprint(island.mesh.vertices, x, z, r, true);
+    land.add(island);
+  }
+  const isWater = (x, z, r = 0) => wet.intersects(x, z, r) && !land.intersects(x, z, r);
   const deck = world.landingSurfaces.find(s => s.name === 'Carrier deck') ?? null;
   const strips = world.landingSurfaces.filter(s => s !== deck);
   if (deck) occupied.add(rectangle(deck, 60, 180));
   function blocked(x, z, r, except) {
-    return wet.intersects(x, z, r) || occupied.intersects(x, z, r, except);
+    return isWater(x, z, r) || occupied.intersects(x, z, r, except);
   }
   const pads = world.sourceWorld.surfaces.filter(s => s.kind === 'runway');
   const fields = strips.map((surface, i) => {
     const strip = rectangle(surface, 86, 480, surface);
     occupied.add(strip);
     return { surface, pad: pads[i]?.vertices, padIndex: i, at: strip.at,
-      free: (u, v, r) => !blocked(...strip.at(u, v), r, surface) };
+      free: (u, v, r) => !blocked(...strip.at(u, v), r, surface),
+      taxiLink(side, z) {
+        const { plot, service } = this;
+        return (plot?.side === side && plot.exits.some(e => abs(z - plot.along - e) < 16)) ||
+          (service?.side === side && service.exits.some(e => abs(z - e) < 10));
+      } };
   });
   // Site the main passenger hall on the departure strip first. The other
   // strips of the same airport can then support freight and fuel services.
@@ -162,9 +186,22 @@ export function planOriginalFlight(world, apron) {
     const [centerX, centerZ] = field.at(plot.side * (surface.width / 2 + 130), plot.along);
     occupied.add(rectangle({ centerX, centerZ, heading: surface.heading, width: 260, length: plot.half * 2 }, 12, 12, surface));
   }
-  const plan = { world, water, strips, deck, objects,
-    isWater: (x, z) => wet.intersects(x, z, 0),
-    isReserved: (x, z, radius = 0) => blocked(x, z, radius) };
+  const plan = { world, water, strips, fields, deck, objects, islets, isWater,
+    isReserved: (x, z, radius = 0, except) => blocked(x, z, radius, except) };
+  plan.access = planOriginalAccess(plan);
+  // The bridge ramps turn on landing. Reserve the full shoulder along the
+  // fitted curve, not a straight extension of the native bounding box.
+  for (const road of plan.access.approaches) {
+    let [x, , z] = road.end, radius = road.edge;
+    for (const p of road.route) {
+      const dx = p.x - x, dz = p.z - z;
+      occupied.add(rectangle({ centerX: x + dx / 2, centerZ: z + dz / 2, heading: Math.atan2(dx, dz),
+        width: 2.8 * max(radius, p.r), length: Math.hypot(dx, dz) }, 2, 4, road));
+      x = p.x; z = p.z; radius = p.r;
+    }
+  }
+  for (const [owner, { apron }] of plan.access.courts) if (apron)
+    occupied.add({ ...bounds(apron.map(([x, y, z]) => ({ x, y, z }))), owner });
   return { plan, fields };
 }
 
@@ -337,6 +374,29 @@ function fitApron(GE, group, batch, m, lights, surface, { side, along, half, kin
       stripe(m.paint, stop + 12, v + 11 * s, stop + 12, v + 18 * s, .38);
     }
   }
+  function axle(u, v, half, radius) {
+    batch.cylinder(m.frame, [x(u), radius, -z(v)], .1, 2 * half, [0, 0, 1], 6);
+    for (const s of sides) {
+      batch.cylinder(m.asphalt, [x(u), radius, -z(v + s * half)], radius, .32, [0, 0, 1], 10);
+      batch.cylinder(m.steel, [x(u), radius, -z(v + s * (half + .17))], radius * .53, .06, [0, 0, 1], 8);
+    }
+  }
+  function boardingSteps(u, v) {
+    shadows.cast(x(u), z(v), 10.5, 2.8, 4.4);
+    box(m.frame, u, .72, v, 8.7, .38, 2.4);
+    for (const d of [-3.4, 3.4]) axle(u + d, v, 1.16, .44);
+    for (let i = 0; i < 16; i++) box(m.steel, u - 4.7 + i * .44, .27 + i * .204, v, .5, .18, 2.26);
+    box(m.paint, u + 3.37, 3.45, v, 2.55, .24, 2.44);
+    for (const s of sides) {
+      const rail = v + 1.14 * s;
+      for (const d of [2.2, 4.3]) box(m.steel, u + d, 2.55, rail, .15, 3.95, .15);
+      for (const y of [1.75, 2.99])
+        batch.add(y > 2 ? m.line : m.paint, new GE.BoxGeometry(7.82, y > 2 ? .13 : .55, .16)
+          .rotateZ(side * .435), [x(u - 1.25), y, -z(rail)]);
+      for (let j = 0; j < 5; j++) box(m.steel, u - 4.65 + 1.69 * j, .83 + .79 * j, rail, .11, 1.25, .11);
+      box(m.line, u + 3.35, 4.57, rail, 2.43, .13, .16);
+    }
+  }
   function hangar(v) {
     stand(v, 143);
     shadows.cast(x(193), z(v), 66, 56, 16);
@@ -393,14 +453,7 @@ function fitApron(GE, group, batch, m, lights, surface, { side, along, half, kin
     lights(x(203), 40, z(-58), 1.4, 0xff3625);
     for (const s of sides) {
       hangar(s * 165);
-      const u = 133 + 17 * s, v = 83 * s;
-      shadows.cast(x(u), z(v), 15.6, 3.6, 3.9);
-      box(m.concrete, u, 1.55, v, 15.6, 1.8, 3.52);
-      box(m.line, u, 1.33, v, 15.7, .49, 3.61);
-      box(m.window, u, 2.76, v, 15.7, 1.41, 3.58);
-      box(m.steel, u, 3.66, v, 15.8, .47, 3.73);
-      for (const j of [-5, 5])
-        batch.add(m.frame, new GE.CylinderGeometry(.63, .63, 3.8, 10).rotateX(Math.PI / 2), [x(u + j), .65, -z(v)]);
+      boardingSteps(133 + 17 * s, 83 * s);
     }
   } else if (kind === 'hangars') {
     for (const v of [-111, -37, 37, 111]) hangar(v);
@@ -413,15 +466,21 @@ function fitApron(GE, group, batch, m, lights, surface, { side, along, half, kin
         batch.add(material, new GE.CylinderGeometry(radius, radius, height, 18), [x(u), y, -z(v)]);
     }
   }
-  // Baggage tugs and paired carts park between the marked aircraft stands.
+  // Open-sided luggage trailers with exposed axles and connected tow bars.
   for (const [u, v] of kind === 'terminal' ? [[123, -27], [147, 27], [109, 107]] : [[121, 0]]) {
     box(m.asphalt, u, .025, v, 22, .012, 8);
     for (const s of sides) stripe(m.line, u - 10, v + 3.4 * s, u + 10, v + 3.4 * s, .36);
     for (const d of [-6, 0, 6]) {
-      shadows.cast(x(u + d), z(v), 5, 2.8, 2.6);
-      box(m.frame, u + d, .42, v, 4.4, .77, 2.8);
-      box(d ? m.line : m.steel, u + d, 1.1, v, 5, .78, 2.65);
-      box(d < 0 ? m.window : m.steel, u + d, 1.96, v, d < 0 ? 2.2 : 4.7, 1.22, 2.5);
+      const a = u + d;
+      shadows.cast(x(a), z(v), 4.8, 2.52, 2.3);
+      box(m.line, a, .64, v, 4.6, .24, 2.38);
+      box(m.frame, a - 3, .46, v, 1.7, .19, .24);
+      box(m.paint, a, 2.24, v, 4.81, .16, 2.5);
+      for (const s of sides) {
+        axle(a + 1.48 * s, v, 1, .31);
+        box(m.steel, a + s * 2.22, 1.45, v, .12, 1.41, 2.26);
+        for (const k of [-2.2, 0, 2.2]) box(m.frame, a + k, 1.46, v + 1.15 * s, .12, 1.48, .12);
+      }
     }
   }
   for (const s of sides) {
@@ -472,8 +531,6 @@ function dressField(GE, m, paintApproach, field, bulb, glow) {
     for (const s of sides) batch.box(m.paint, [x, .04, -z + s * 7], [gap - 2, .01, .45]);
   }
   for (const side of sides) {
-    const taxiLink = z => (plot?.side === side && plot.exits.some(e => abs(z - plot.along - e) < 16)) ||
-      (service?.side === side && service.exits.some(e => abs(z - e) < 10));
     for (let start = 8 - length / 2; start < length / 2 - 8; start += 72) {
       const end = min(start + 72, length / 2 - 8);
       mark(side * (edge - 1.5), (start + end) / 2, .92, end - start);
@@ -485,11 +542,11 @@ function dressField(GE, m, paintApproach, field, bulb, glow) {
     }
     for (let z = 6 - length / 2; z <= length / 2; z += 58) {
       const x = side * (edge + 4.8);
-      if (taxiLink(z)) continue;
+      if (field.taxiLink(side, z)) continue;
       if (free(x, z, 3)) light(x, .24, z, 1.12, length / 2 - abs(z) < 360 ? 0xffc364 : 0xfff5d6);
     }
     const approach = side * (length / 2 - 235);
-    if (length > 800 && !taxiLink(approach) && free(side * (edge + 26), approach, 14))
+    if (length > 800 && !field.taxiLink(side, approach) && free(side * (edge + 26), approach, 14))
       for (let i = 0; i < 4; i++)
         light(side * (edge + 17 + 6 * i), .45, approach, 2.2, i < 2 ? 0xff3620 : 0xfff5da);
     for (const end of sides) {
@@ -560,12 +617,12 @@ export function buildOriginalFlight(GE, world, assets, materials, paintApproach,
     group, dispose,
     update(high, x, z) {
       if (quality !== high) {
-        terrain.setQuality(high);
         structures.setQuality(high);
         weather.anisotropy = high ? 4 : 2;
         weather.needsUpdate = true;
         quality = high;
       }
+      terrain.setQuality(high, x, z);
       visible = 0;
       for (const { group, surface } of fields) {
         group.visible = Math.hypot(surface.centerX - x, surface.centerZ - z) < (high ? 10500 : 7900) + surface.length / 2;

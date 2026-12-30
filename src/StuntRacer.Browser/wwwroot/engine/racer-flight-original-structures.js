@@ -17,9 +17,10 @@ function sheet(GE, material, course) {
   const position = [], color = [], uv = [], index = [], courses = [];
   const brush = new GE.Color(), alpha = material.transparent;
   return {
-    point(x, y, z, r, g, b, opacity = 1) {
+    point(x, y, z, r, g, b, opacity = 1, data) {
       uv.push(x / 33, z / 33);
       color.push(r, g, b, opacity);
+      if (data) courses.push(...data);
       return position.push(x, y, -z) / 3 - 1;
     },
     triangle(a, b, c) { index.push(a, b, c); },
@@ -185,7 +186,7 @@ function contact({ shade }, { x, y, z, w, h, d }) {
 
 // The projected-shadow allowance in the surveyed plot is usable dry space
 // inside the terrain layer's planting exclusion. Face the hangar's two doors.
-function serviceCourt({ deck, roof, wall, steel, detail, shade, lights }, plan, object, site, tower) {
+function courtSite(plan, object, site, tower) {
   const { x, z, w, d } = site;
   const left = object.minX - x - 9, right = object.maxX - x + 9;
   const near = object.minZ - z - 9, far = object.maxZ - z + 9;
@@ -193,6 +194,16 @@ function serviceCourt({ deck, roof, wall, steel, detail, shade, lights }, plan, 
   const pad = (inset, y) => octagon(x + (left + right) / 2, y, z + (near + far) / 2,
     right - left - 2 * inset, far - near - 2 * inset, .075);
   if (pad(0, 0).some(([a, , b]) => plan.isWater(a, b))) return;
+  const lane = tower ? near + 8 : d / 2 + 18;
+  const apron = tower ? null : octagon(x - 6, .049, z - d / 2 - 18, w * .95, 41, .16);
+  return { left, right, near, far, pad, lane, tower,
+    apron: apron?.some(([a, , b]) => plan.isWater(a, b)) ? null : apron,
+    gate: [x + right + 6, z + lane] };
+}
+
+function serviceCourt({ deck, roof, wall, steel, detail, shade, lights }, { x, z, w, d }, court) {
+  if (!court) return;
+  const { left, right, near, far, pad, lane, tower, apron } = court;
   deck.face(pad(0, .036), 0x55595a);
   roof.face(pad(7, .052), 0xa7a59b, 2);
   const line = (a, b, u, v, width = .34, color = ivory) =>
@@ -206,23 +217,26 @@ function serviceCourt({ deck, roof, wall, steel, detail, shade, lights }, plan, 
     shadowBar(shade, [x + a, 0, z + b], [x + a, 12, z + b], .7);
   }
   const row = far - 18;
-  const lane = tower ? near + 8 : d / 2 + 18;
   const gate = octagon(x + (right + curb) / 2, .069, z + lane, right - curb + 18, 11.6, .04);
   deck.face(gate, 0x535352);
   for (const k of sides) line(curb, lane + k * 5.2, right + 7, lane + k * 5.2);
   for (let i = 0; i <= 10; i++) {
     const a = curb + 7 + i * 4;
     line(a, row - 4, a, row + 4);
-    if (i === 10 || i % 4 === 1) continue;
-    const paint = [0xe8e6d1, 0x3c697b, 0xc54b24, 0xc4bd9c][i % 4];
-    detail.box(x + a + 2, .78, z + row, 2.34, 1.42, 5.43, paint);
-    detail.box(x + a + 2, 1.67, z + row - .28, 2.19, .72, 3.42, slate);
-    detail.box(x + a + 2, 2.1, z + row - .27, 2, .16, 2.49, paint);
+    if (i < 10) detail.box(x + a + 2, .18, z + row + 2.9, 2.5, .24, .34, ivory);
+  }
+  // Two solar shelters keep the crew parking clear of the access lane.
+  for (const a of [curb + 15, curb + 39]) {
+    const roofAt = (u, v) => [x + a + u, 3.7 + v * .14, z + row + v];
+    const canopy = [roofAt(-8, -3.2), roofAt(8, -3.2), roofAt(8, 3.2), roofAt(-8, 3.2)];
+    roof.face(canopy, 0x304754, 3);
+    perimeter(canopy, (a, b) => steel.beam(a, b, .18, .27, zinc));
+    for (let i = -6; i <= 6; i += 2) detail.beam(roofAt(i, -3.2), roofAt(i, 3.2), .095, .12, zinc);
+    for (const s of sides) steel.beam(roofAt(6 * s, 2), [x + a + 6 * s, 0, z + row + 2], .23, .24, slate);
+    shadow(shade, canopy, .46, .15, .36);
   }
   if (!tower) {
-    const front = z - d / 2;
-    const apron = octagon(x - 6, .049, front - 18, w * .95, 41, .16);
-    if (!apron.some(([a, , b]) => plan.isWater(a, b))) {
+    if (apron) {
       roof.face(apron, 0x9a9e99, 2);
       line(0, -d / 2, 0, -d / 2 - 30, .72, 0xffc23f);
       line(-8, -d / 2 - 26, 8, -d / 2 - 26, .65, 0xffc23f);
@@ -534,10 +548,31 @@ function joinSpans(sections) {
   return spans;
 }
 
-// Only the low, free ends of a crossing get a shore road. A short stone
-// apron can reach the bank when the source ramp ends in the shallows.
-function abutment({ deck, skin, steel, detail }, plan, end, other, width) {
+// Fit one centreline for the raised shoulder, dry-road continuation and
+// planting exclusion. Only a short approach can start in the shallows.
+function shoreRoad(plan, end, other, { id, width }) {
   const angle = atan2(end[2] - other[2], end[0] - other[0]), edge = width / 2;
+  let best = [], score = 0;
+  for (const bend of [.34, -.34, 1.1, -1.1, 1.63, -1.63]) {
+    let [x, , z] = end, water = 0;
+    const route = [];
+    for (let i = 1; i <= 24; i++) {
+      const a = angle + bend * min(1, i / 8), r = edge * (1 - .44 * min(1, i / 15));
+      x += 21 * cos(a); z += 21 * sin(a);
+      const wet = [-1, 0, 1].some(u => plan.isWater(x - sin(a) * u * r, z + cos(a) * u * r));
+      if (wet) {
+        if (water !== i - 1 || i > 9) break;
+        water++;
+      } else if (i > 5 && plan.isReserved(x, z, r + 6)) break;
+      route.push({ x, z, a, r });
+    }
+    const merit = route.length - water * 1.9 - abs(bend);
+    if (merit > score) { best = route; score = merit; }
+  }
+  return { id, end, other, angle, edge, route: best };
+}
+
+function abutment({ deck, skin, steel, detail }, { end, other, angle, edge, route }) {
   const grade = (other[1] - end[1]) / distance(end, other);
   const station = (x, z, a, r, y) => (u, h = 0) => [x - sin(a) * u * r, y + h, z + cos(a) * u * r];
   const base = station(end[0], end[2], angle, edge, .095);
@@ -550,29 +585,9 @@ function abutment({ deck, skin, steel, detail }, plan, end, other, width) {
     steel.beam(head(side * 1.06, -1), base(side * 1.06), 1.8, 2.2, zinc);
     steel.box(...head(side, -grade * run / 2), 4.5, grade * run, 4.5, zinc);
   }
-  let best = [], score = 0;
-  for (const bend of [.34, -.34, 1.1, -1.1, 1.63, -1.63]) {
-    let [x, , z] = end, water = 0;
-    const route = [];
-    for (let i = 1; i <= 24; i++) {
-      const a = angle + bend * min(1, i / 8), r = edge * (1 - .44 * min(1, i / 15));
-      x += 21 * cos(a); z += 21 * sin(a);
-      const at = station(x, z, a, r, .095);
-      const wet = [-1, 0, 1].some(u => {
-        const [p, , q] = at(u);
-        return plan.isWater(p, q);
-      });
-      if (wet) {
-        if (water !== i - 1 || i > 9) break;
-        water++;
-      } else if (i > 5 && plan.isReserved(x, z, r + 6)) break;
-      route.push(at);
-    }
-    const merit = route.length - water * 1.9 - abs(bend);
-    if (merit > score) { best = route; score = merit; }
-  }
   let prev = base;
-  for (const [i, next] of best.entries()) {
+  for (const [i, { x, z, a, r }] of route.entries()) {
+    const next = station(x, z, a, r, .095);
     deck.face([prev(-1), next(-1), next(1), prev(1)], 0x585c5b);
     steel.beam(prev(0, .06), next(0, .06), .46, .074, 0xf2c253);
     for (const s of sides) {
@@ -607,6 +622,83 @@ function caisson({ skin, steel, detail, wash }, [x, , z], c, s, width, depth, he
   });
 }
 
+// The channel is a translucent receiver, not another water surface. Align
+// its transverse coordinate with the projected deck, even on the ramps.
+function bridgeCurrent({ current, shade }, at, length, edge, c, s, pylon, isWater) {
+  const rows = min(96, Math.ceil(length / 23)), reach = 960;
+  const columns = [-960, -740, -560, -400, -280, -190, -130, -85, -52, -32, -16,
+    0, 16, 32, 52, 85, 130, 190, 280, 400, 560, 740, 960];
+  let last;
+  for (let i = 0; i <= rows; i++) {
+    const t = i / rows, center = at(t, 0, 0), [u, y, v] = sunlight(center, .054);
+    const row = [];
+    for (const d of columns) {
+      const x = u + s * d, z = v - c * d, wet = isWater(x, z);
+      const shallow = wet && (!isWater(x + 89, z) || !isWater(x - 89, z) ||
+        !isWater(x, z + 89) || !isWater(x, z - 89));
+      const fade = wet ? clamp((reach - abs(d)) / 620, 0, 1) * min(1, center[1] / 9) : 0;
+      // RGBA: pier height, inshore wash, deck exposure and wet coverage.
+      row.push(current.point(x, y, z, pylon?.[1] ?? 0, Number(shallow), min(1, center[1] / 14), fade,
+        [d / edge, pylon ? x - pylon[0] : 0, pylon ? z - pylon[2] : 0]));
+    }
+    if (last) {
+      for (let k = 1; k < row.length; k++) {
+        current.triangle(last[k - 1], row[k], row[k - 1]);
+        current.triangle(last[k - 1], last[k], row[k]);
+      }
+      const start = (i - 1) / rows, [x, , z] = sunlight(at((start + t) / 2, 0, 0), y);
+      if (!isWater(x, z)) shadow(shade, [at(start, -edge, 0), at(t, -edge, 0),
+        at(t, edge, 0), at(start, edge, 0)], .35, y);
+    }
+    last = row;
+  }
+}
+
+function currentFinish(material) {
+  material.customProgramCacheKey = () => 'flight-bridge-current';
+  material.onBeforeCompile = shader => {
+    shader.vertexShader = `attribute vec3 courseData;\nvarying vec3 vChannel;\n${shader.vertexShader}`
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\n vChannel = courseData;');
+    // Outdoor supplies the same simulation-time weather clock as the sky.
+    shader.fragmentShader = `varying vec3 vChannel;\n${shader.fragmentShader}`.replace('#include <map_fragment>', '')
+      .replace('#include <color_fragment>', `
+        vec2 waterXZ = vMapUv * 33.;
+        vec2 drift = vec2(1.75, .31) * weatherTime;
+        vec4 tide = texture2D(map, mat2(.00117, .00074, -.00053, .00141) * (waterXZ - drift));
+        vec2 bend = .49 * tide.rg + .13 * tide.ba;
+        vec4 waves = texture2D(map, mat2(.008, .019, -.013, .005) * (waterXZ - .81 * drift) + bend);
+        vec4 caps = texture2D(map, mat2(.029, -.007, .009, .063) * (waterXZ - .42 * drift)
+          + bend.yx + .24 * waves.rg);
+        float chop = .31 * tide.b + .47 * waves.g + .22 * caps.r;
+        float across = vChannel.x + .58 * (chop - .5) + .17 * (waves.r - .5);
+        float shade = (1. - smoothstep(.45, 1.67, abs(across))) * vColor.b * (.5 - .43 * chop);
+        float lift = smoothstep(.47, .78, .24 * tide.g + .36 * waves.g + .24 * caps.r + .16 * waves.r);
+        float foam = (.032 * smoothstep(.24, .77, tide.b) + .21 * vColor.g) * lift;
+        float mirror = 0.;
+        if (vColor.r > 0.) {
+          vec2 pier = vChannel.yz;
+          vec2 view = waterXZ - cameraPosition.xz * vec2(1., -1.);
+          float t = -dot(pier, view) / max(1., dot(view, view));
+          float height = cameraPosition.y * t / vColor.r;
+          float shift = 23. * (waves.g - .5) + 16. * (caps.r - .5);
+          float miss = abs(length(pier + t * view) + shift);
+          mirror = (1. - smoothstep(4., 24., miss)) * smoothstep(0., .1, height)
+            * (1. - smoothstep(.58, 1., height)) * (.11 + .38 * lift);
+          float rim = length(pier * vec2(1., 1.63)) + shift * .51;
+          float wake = abs(abs(pier.y + shift * .63) - 14. - .078 * pier.x);
+          float eddy = (1. - smoothstep(1., 19., wake)) * smoothstep(-21., 27., pier.x)
+            * (1. - smoothstep(41., 204., pier.x));
+          foam += (.24 + .59 * lift) * (.68 * eddy + 1. - smoothstep(23., 49., rim));
+        }
+        vec3 tint = mix(vec3(.006, .053, .088), vec3(.059, .234, .226), tide.r);
+        float weight = .14 + shade + mirror + foam;
+        diffuseColor.rgb = (.14 * tint + shade * vec3(.004, .018, .03)
+          + mirror * vec3(.149, .032, .021) + foam * vec3(.52, .79, .78)) / weight;
+        diffuseColor.a = vColor.a * min(.68, weight);
+      `);
+  };
+}
+
 function bridge(art, { id, a, b, width, peak, maxY }, isWater) {
   const { deck, skin, steel, detail, lights, shade } = art;
   const length = distance(a, b), c = (b[0] - a[0]) / length, s = (b[2] - a[2]) / length;
@@ -618,7 +710,9 @@ function bridge(art, { id, a, b, width, peak, maxY }, isWater) {
   const pylon = tower > 0 && tower < 1 && rise > 38;
   const road = [at(0, -edge, 0), at(1, -edge, 0), at(1, edge, 0), at(0, edge, 0)];
   deck.face(road, 0x52575b);
-  shadow(shade, road, .43, .067, 3);
+  if (id === 48 || id === 49)
+    bridgeCurrent(art, at, length, edge, c, s, pylon && at(tower, 0, rise), isWater);
+  else shadow(shade, road, .43, .067, 3);
   steel.beam(at(0, 0, -1.45), at(1, 0, -1.45), width, 2.72, slate);
   steel.beam(at(0, 0, .07), at(1, 0, .07), .46, .095, 0xf4be44);
   const bays = Math.ceil(length / 35);
@@ -1026,8 +1120,36 @@ function groundDetail(id) {
     id === 105 || id === 106 || id >= 109 && id <= 132;
 }
 
+export function planOriginalAccess(plan) {
+  const sections = [], approaches = [], courts = new Map();
+  for (const object of plan.objects) {
+    const { id, mesh } = object;
+    if (!mesh.faces?.length) continue;
+    if (id >= 48 && id <= 57 || id === 133) {
+      const spans = bridgeSections(object);
+      if (spans.length) {
+        object.crossing = true;
+        sections.push(...spans);
+      }
+    } else if (id === 102 || id === 103 || id === 90) {
+      const site = buildingSite(object), tower = id !== 90;
+      if (!site || !tower && !atAirfield(site, plan.strips)) continue;
+      const court = courtSite(plan, object, site, tower);
+      if (court) courts.set(object, court);
+    }
+  }
+  const spans = joinSpans(sections);
+  for (const span of spans) {
+    const { a, b } = span;
+    if (a[1] < 1 && b[1] > 1) approaches.push(shoreRoad(plan, a, b, span));
+    if (b[1] < 1 && a[1] > 1) approaches.push(shoreRoad(plan, b, a, span));
+  }
+  return { spans, approaches, courts };
+}
+
 function populate(GE, art, plan) {
-  const sections = [], ink = new GE.Color();
+  const { spans, approaches, courts } = plan.access;
+  const ink = new GE.Color();
   const counts = { towers: 0, hangars: 0, buildings: 0, landmarks: 0, carriers: 0,
     groundDetails: 0, retainedMeshes: 0 };
   function retain(mesh) {
@@ -1048,10 +1170,8 @@ function populate(GE, art, plan) {
     } else if (mesh.name === 'Original carrier' && plan.deck) {
       carrier(art, object, plan.deck);
       counts.carriers++;
-    } else if ((id >= 48 && id <= 57) || id === 133) {
-      const spans = bridgeSections(object);
-      if (spans.length) sections.push(...spans);
-      else retain(mesh);
+    } else if (object.crossing) {
+      continue;
     } else if (id === 65) {
       antenna(art, object);
       counts.landmarks++;
@@ -1066,11 +1186,11 @@ function populate(GE, art, plan) {
       if (!site) { retain(mesh); continue; }
       if (!plan.isWater(site.x, site.z)) contact(art, site);
       if (id === 102 || id === 103) {
-        serviceCourt(art, plan, object, site, true);
+        serviceCourt(art, site, courts.get(object));
         controlTower(art, site);
         counts.towers++;
       } else if (id === 90 && atAirfield(site, plan.strips)) {
-        serviceCourt(art, plan, object, site, false);
+        serviceCourt(art, site, courts.get(object));
         hangar(art, site, counts.hangars++ % 2 === 0);
       } else if (id === 62 || id === 64) {
         if (id === 62) pyramid(art, site);
@@ -1086,13 +1206,8 @@ function populate(GE, art, plan) {
       }
     } else retain(mesh);
   }
-  const spans = joinSpans(sections);
-  for (const span of spans) {
-    bridge(art, span, plan.isWater);
-    const { a, b, width } = span;
-    if (a[1] < 1 && b[1] > 1) abutment(art, plan, a, b, width);
-    if (b[1] < 1 && a[1] > 1) abutment(art, plan, b, a, width);
-  }
+  for (const span of spans) bridge(art, span, plan.isWater);
+  for (const approach of approaches) abutment(art, approach);
   return { ...counts, bridgeSpans: spans.length };
 }
 
@@ -1113,6 +1228,7 @@ export function buildOriginalStructures(GE, plan, assets) {
     lights: new GE.MeshBasicMaterial({ toneMapped: false }),
     shade: new GE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false,
       side: GE.DoubleSide, forceSinglePass: true }),
+    current: solid({ map: weather, transparent: true, depthWrite: false, side: GE.FrontSide, roughness: .84 }),
     wash: new GE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false,
       side: GE.DoubleSide, forceSinglePass: true, map: weather }),
   };
@@ -1136,6 +1252,7 @@ export function buildOriginalStructures(GE, plan, assets) {
     applyBuildingFinish(materials.wall, false);
     GE.applyOutdoorResponse(materials.skin, metal, weather, .43);
     GE.applyOutdoorResponse(materials.rock, metal, weather, .74);
+    currentFinish(materials.current);
     materials.wash.customProgramCacheKey = () => 'harbor-wash';
     materials.wash.onBeforeCompile = shader => {
       shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', `
@@ -1166,7 +1283,7 @@ export function buildOriginalStructures(GE, plan, assets) {
       if (!mesh) continue;
       mesh.name = `Flight / harbor ${name}`;
       mesh.castShadow = name === 'wall' || name === 'skin' || name === 'roof';
-      mesh.receiveShadow = !mesh.material.isMeshBasicMaterial;
+      mesh.receiveShadow = name !== 'current' && !mesh.material.isMeshBasicMaterial;
       if (name === 'wash') mesh.renderOrder = 1;
       if (name === 'steel') {
         hardware = mesh;

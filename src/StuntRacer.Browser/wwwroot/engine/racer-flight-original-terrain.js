@@ -21,6 +21,15 @@ function groundFinish(GE, assets, weather, heading) {
       uniform sampler2D inletBands;
       uniform vec2 mowingAxis;
       ${shader.fragmentShader}`.replace('#include <map_fragment>', '')
+      .replace('#include <logdepthbuf_fragment>', `
+        #include <logdepthbuf_fragment>
+        #ifdef USE_LOGARITHMIC_DEPTH_BUFFER
+          // The native water is just 8 mm above the base. At grazing
+          // angles give it a fraction of a pixel of depth priority.
+          float bias = min(.00012, .035 * fwidth(gl_FragDepth));
+          if (vMapUv.y < -1.5) gl_FragDepth = min(.99999, gl_FragDepth + bias);
+        #endif
+      `)
       .replace('#include <color_fragment>', `
         #include <color_fragment>
         vec2 p = vInlet;
@@ -31,26 +40,26 @@ function groundFinish(GE, assets, weather, heading) {
         float footprint = length(fwidth(p));
         float closeUp = 1. - smoothstep(.14, 1.82, footprint);
         float dry = .33 * basin.r + .32 * basin.g + .18 * stand.r + .17 * scrub.g;
-        vec3 pasture = mix(vec3(.042, .078, .035), vec3(.139, .161, .066), smoothstep(.19, .65, dry));
-        pasture = mix(pasture, vec3(.231, .174, .081), smoothstep(.49, .83, dry + .087 * stand.b));
+        vec3 pasture = mix(vec3(.027, .075, .046), vec3(.107, .167, .057), smoothstep(.22, .65, dry));
+        pasture = mix(pasture, vec3(.182, .166, .072), smoothstep(.55, .86, dry + .087 * stand.b));
         float brush = smoothstep(.53, .68, .33 * basin.b + .32 * stand.g + .22 * scrub.r + .13 * grit.g);
-        pasture = mix(pasture, vec3(.032, .052, .027), brush * .69);
+        pasture = mix(pasture, vec3(.026, .071, .034), brush * .78);
         float swath = dot(p, mowingAxis) / 14. + .107 * stand.a;
         float cut = (1. - smoothstep(.23, .69, fwidth(swath))) * (1. - smoothstep(1420., 3360., length(p)));
         pasture *= 1. + .078 * cut * sin(6.283 * swath);
 
-        float row = vMapUv.x * (26. + 68. * diffuseColor.r) + .11 * stand.b;
+        float row = vMapUv.x * (26. + 68. * diffuseColor.r) + .33 * stand.b + .12 * scrub.a;
         float rows = 1. - smoothstep(.21, .62, fwidth(row));
         float pair = abs(abs(fract(row / 7.) - .5) - .061);
         float tram = (1. - smoothstep(.005, .036, pair)) * (1. - smoothstep(.18, .82, fwidth(row)));
-        float harvest = 1. + rows * .153 * sin(6.283 * row) - .31 * tram;
-        harvest += .104 * sin(1.57 * row) * (1. - smoothstep(.65, 2.4, fwidth(row)));
+        float harvest = 1. + rows * .096 * sin(6.283 * row) - .23 * tram;
+        harvest += .058 * sin(1.57 * row) * (1. - smoothstep(.65, 2.4, fwidth(row)));
         vec2 rim = min(vMapUv, 1. - vMapUv);
-        float edge = min(rim.x, rim.y) + .017 * (scrub.b - .5);
-        float verge = smoothstep(.0, .032, edge);
-        float hedgerow = (1. - smoothstep(.0, .027, abs(edge - .008))) * smoothstep(.36, .78, stand.b);
+        float edge = min(rim.x, rim.y);
+        float verge = smoothstep(0., .12 + .22 * scrub.b, edge) * (.54 + .32 * stand.g);
+        float hedge = smoothstep(.0, .018, edge) * (1. - smoothstep(.018, .071, edge));
         vec3 cover = mix(pasture, diffuseColor.rgb * harvest, verge);
-        cover = mix(cover, vec3(.029, .064, .027), .72 * hedgerow);
+        cover = mix(cover, vec3(.024, .057, .027), hedge * smoothstep(.41, .79, stand.b) * .56);
         cover *= .66 + dot(vec4(stand.ba, scrub.gb), vec4(.15, .12, .23, .18))
           + dot(grit.gb - .5, vec2(.34, .21));
         vec3 blades = texture2D(map, mat2(.13, -.09, .09, .13) * p + .12 * grit.bg, -.4).rgb;
@@ -61,14 +70,16 @@ function groundFinish(GE, assets, weather, heading) {
 }
 
 // Native X / Z throughout planning. Reflect only at the two buffer writers.
-function sheet(GE, group, name, material, y, order) {
+function sheet(GE, group, name, material, y, order, islets = []) {
   const xyz = [], colors = [], uv = [], index = [], ink = new GE.Color();
-  function point([x, z], color, u = x, v = z, alpha = 1) {
+  function point([x, z], color, u = x, v = z, alpha = 1, height = y) {
     ink.setHex(color);
     colors.push(ink.r, ink.g, ink.b);
     if (material.transparent) colors.push(alpha);
     uv.push(u, v);
-    return xyz.push(x, y, -z) / 3 - 1;
+    for (const p of islets)
+      if (x >= p.minX && x <= p.maxX && z >= p.minZ && z <= p.maxZ && p.hit(x, z, 0)) height += p.minY;
+    return xyz.push(x, height, -z) / 3 - 1;
   }
   function triangle(a, b, c) {
     const i = a * 3, j = b * 3, k = c * 3;
@@ -103,7 +114,7 @@ function sheet(GE, group, name, material, y, order) {
   };
 }
 
-function plain(base) {
+function plain(base, islets) {
   // Cover even the difference between two signed native position extrema
   // plus the far plane. Avoid projecting a single continent-sized triangle.
   const axis = [0];
@@ -113,17 +124,21 @@ function plain(base) {
     axis.unshift(-n);
   }
   for (let j = 0; j < axis.length; j++) for (let i = 0; i < axis.length; i++) {
-    const k = base.point([axis[i], axis[j]], 0xffffff, 0, -1);
+    const k = base.point([axis[i], axis[j]], 0xffffff, 0, -2);
     if (i && j) base.join(k - axis.length - 1, k - axis.length, k, k - 1);
+  }
+  for (const { mesh } of islets) {
+    const rim = mesh.vertices.map(({ x, y, z }) => base.point([x, z], 0xffffff, 0, -1, 1, y));
+    for (const { vertices } of mesh.faces) base.triangle(...vertices.map(i => rim[i]));
   }
 }
 
 // Beyond the roadside parcels the tenure is coarser. Share a continuous
 // bend across boundaries, but let each farm divide its own frontage.
-function hinterland(plan, belt) {
+function hinterland(plan, belt, hedgerow) {
   const rng = random(83117), centers = [];
-  const harvest = [0x88844e, 0x999456, 0x837449, 0x9e8759, 0xac985d];
-  const grazing = [0x6e7647, 0x697542, 0x747c49, 0x5a693e, 0x546542];
+  const harvest = [0x83804b, 0x999456, 0x816f45, 0x987f4e, 0xac985d];
+  const grazing = [0x557646, 0x657542, 0x72834a, 0x496537, 0x3c6043];
   for (const s of plan.strips) {
     const p = [s.centerX, s.centerZ];
     if (!centers.some(q => length(p, q) < 7900)) centers.push(p);
@@ -153,6 +168,7 @@ function hinterland(plan, belt) {
           const points = [a, b, e, d].map(q => between(q, p, .017));
           if (rng() > .58) points.push(points.shift());
           belt.quad(...points, tint[floor(rng() * tint.length)], true);
+          if ((count + index) % 3 === 0) hedgerow(points[0], points[1], 18);
           count++;
         }
         u = end; a = b; d = e;
@@ -165,9 +181,9 @@ function hinterland(plan, belt) {
 
 // Cells overlap, including partial collinear runs. Split at changes in
 // coverage before probing both sides of each open interval of the union.
-function exposedEdges({ water, isWater }) {
+function exposedEdges({ water, islets, isWater }) {
   const edges = [], shore = [];
-  for (const { vertices } of water) {
+  for (const { vertices } of water.concat(islets.map(p => p.mesh))) {
     let a = vertices.at(-1);
     for (const b of vertices) {
       const dx = b.x - a.x, dz = b.z - a.z, span = hypot(dx, dz);
@@ -225,18 +241,17 @@ function exposedEdges({ water, isWater }) {
   return shore;
 }
 
-function strand(plan, coast, plant, rng) {
+function strand(plan, coast, free, rng) {
   const bands = [[-1, 0x19767d, 0], [-.46, 0x368f8b, .32], [-.11, 0x73b1a4, .57],
     [-.042, 0xe3f3da, .83], [0, 0x555d4b, .89], [.16, 0x907b5a, .91],
     [.37, 0xcfb884, .92], [.66, 0xa59b67, .75], [1, 0x64794b, 0]];
   const distant = [bands[0], bands[2], bands[4], bands[6], bands[8]];
-  const edges = exposedEdges(plan), thickets = [], stones = [];
-  const crossings = plan.objects.filter(p => p.id >= 48 && p.id <= 53)
-    .map(p => [(p.minX + p.maxX) * .5, (p.minZ + p.maxZ) * .5]);
+  const edges = exposedEdges(plan), banks = [], stones = [];
+  const crossings = plan.access.approaches.map(({ end }) => [end[0], end[2]]);
   for (const { x, z, nx, nz, span, ends } of edges) {
     let range = hypot(x, z);
-    for (const p of plan.strips) range = min(range, hypot(x - p.centerX, z - p.centerZ));
     const start = [ends[0].x, ends[0].z], end = [ends[1].x, ends[1].z];
+    for (const p of plan.strips) range = min(range, distance([p.centerX, p.centerZ], start, end));
     for (const p of crossings) range = min(range, distance(p, start, end));
     const section = range > 7800 ? distant : bands;
     const step = clamp(range / 58, 26, 8800), n = min(170, ceil(span / step));
@@ -258,39 +273,19 @@ function strand(plan, coast, plant, rng) {
         const k = coast.point([px, pz], tint, px / 31, pz / 31, clear ? opacity * wash : 0);
         if (i && j) coast.join(k - section.length - 1, k - section.length, k, k - 1);
       }
-      if (step > 140 || joint) continue;
+      if (step > 210 || joint) continue;
       const headland = crossings.some(p => hypot(a - p[0], b - p[1]) < 2350);
       const at = (d, u) => [a + nx * d + nz * u, b + nz * d - nx * u];
-      if (swell > .26) for (let j = 0; j < 4; j++) {
-        plant(at(dry * (.54 + rng()), (rng() - .5) * 26), 3 + rng() * 9);
-      }
+      banks.push({ x: a, z: b, nx, nz, dry, swell, span: span / n });
       if (!headland) continue;
       if (swell < .26) for (let j = 0; j < 6 && stones.length < 500; j++) {
         const r = 1.8 + 5 * rng(), p = at(r + 1 + rng() * 14, (rng() - .5) * 39);
-        if (!plan.isReserved(...p, r)) stones.push([p[0], 0, p[1], r, r * .49, r * .72,
+        if (free(p, r)) stones.push([p[0], 0, p[1], r, r * .49, r * .72,
           rng() * PI, rng() < .5 ? 0x827963 : 0x5c5c53]);
       }
-      if (rng() > .51) continue;
-      const radius = 46 + 86 * rng(), d = dry + radius + rng() ** 2 * 470;
-      const center = at(d, 0);
-      if (plan.isReserved(...center, radius)) continue;
-      thickets.push({ center, radius });
-      for (let j = 0; j < 38; j++) {
-        const angle = rng() * 2 * PI, r = Math.sqrt(rng()) * radius;
-        plant(at(d + cos(angle) * r * .76, sin(angle) * r), 9 + 16 * rng(), true);
-      }
     }
   }
-  for (const { center: [x, z], radius } of thickets) {
-    const hub = coast.point([x, z], 0x46542e, x / 31, z / 31, .74);
-    for (let j = 0; j < 11; j++) {
-      const t = 2 * PI * j / 11, r = radius * (.68 + .32 * rng());
-      const a = x + r * cos(t), b = z + r * sin(t);
-      coast.point([a, b], 0x78835a, a / 31, b / 31, 0);
-    }
-    for (let j = 0; j < 11; j++) coast.triangle(hub, hub + j + 1, hub + (j + 1) % 11 + 1);
-  }
-  return { shoreEdges: edges.length, stones };
+  return { shoreEdges: edges.length, stones, banks };
 }
 
 function instances(GE, group, name, geometry, material, items) {
@@ -350,22 +345,6 @@ function yardShadow(shade, at, w, d, h, ridge) {
   }
   const ids = hull.map(p => shade.point(p, 0x152226, 0, 0, .62));
   for (let j = 2; j < ids.length; j++) shade.triangle(ids[0], ids[j - 1], ids[j]);
-}
-
-function canopyShade(GE, leaves) {
-  const material = new GE.MeshBasicMaterial({ color: 0x11201a, depthWrite: false, transparent: true, opacity: .33,
-    alphaMap: leaves?.alphaMap ?? null, side: GE.DoubleSide, forceSinglePass: true });
-  material.customProgramCacheKey = () => 'flight-canopy-projection';
-  material.onBeforeCompile = shader => {
-    shader.vertexShader = shader.vertexShader.replace('#include <project_vertex>', `
-      vec4 mvPosition = instanceMatrix * vec4(transformed, 1.);
-      mvPosition.xz += vec2(.72, -.50667) * mvPosition.y;
-      mvPosition.y = .012;
-      mvPosition = modelViewMatrix * mvPosition;
-      gl_Position = projectionMatrix * mvPosition;
-    `);
-  };
-  return material;
 }
 
 // Three tilted sprays and a crown cap for both shallow and top-down views.
@@ -462,8 +441,9 @@ function townFrontage({ world, objects }, routes, roads, yards) {
 }
 
 function district(plan, fields, paving, lanes, shade, rng) {
-  const roads = [], network = [], pending = [], yards = [], candidates = [], trees = [], stock = [], gables = [], used = new Map();
-  const crops = [0x9b9252, 0x5c733f, 0xb09b61, 0x84914d, 0x65633e, 0x446136, 0xb99356, 0x836645];
+  const roads = [], network = [], pending = [], yards = [], candidates = [], stock = [], gables = [], used = new Map();
+  const hedges = [], copses = [], gardens = [];
+  const crops = [0x879451, 0x58743c, 0xa49656, 0x728a48, 0x5c7541, 0x41653d, 0xb59958, 0x706845];
   const roofs = [0x865444, 0x566570, 0xaa6444, 0x5b564f, 0x818078];
   const plaster = [0xc2b7a3, 0xd5c6b7, 0xabafa4, 0xe0d4bc, 0xb5977c];
   const pick = list => list[floor(rng() * list.length)];
@@ -491,25 +471,6 @@ function district(plan, fields, paving, lanes, shade, rng) {
   function free(p, r) {
     if (plan.isReserved(...p, r)) return false;
     return !local(p)?.some(({ a, b, radius }) => distance(p, a, b) < r + radius);
-  }
-  function plant(p, h, headland = false) {
-    if (trees.length < 24000 && free(p, .73 * h)) trees.push([p[0], p[1], h, headland]);
-  }
-  function hedge(a, b, h) {
-    const span = length(a, b);
-    for (let t = 14; t < span - 8; t += 6 + rng() * 11) {
-      if (rng() < .21) continue;
-      const [x, z] = between(a, b, t / span);
-      candidates.push([x + 7 * rng() - 3.5, z + 7 * rng() - 3.5, h * (.61 + .58 * rng())]);
-    }
-  }
-  function grove([x, z], radius) {
-    const h = 13 + 12 * rng();
-    for (let i = 0; i < 33; i++) {
-      const angle = rng() * PI * 2, r = Math.sqrt(rng());
-      candidates.push([x + radius * r * cos(angle), z + .71 * radius * r * sin(angle),
-        h * (1.34 - .65 * r + .23 * rng())]);
-    }
   }
   function pave(a, b, w) {
     const span = length(a, b), r = w / 2;
@@ -552,7 +513,7 @@ function district(plan, fields, paving, lanes, shade, rng) {
   // Rejoin clipped frontage roads to another dry street, not across the
   // obstacle which cut the original line. Leave a turning head if boxed in.
   function connect(road, p, from) {
-    if (local(p)?.some(other => other !== road && distance(p, other.a, other.b) < other.radius + 1)) return true;
+    if (local(p)?.some(other => other !== road && other.road && distance(p, other.a, other.b) < other.radius + 1)) return true;
     const i = floor(p[0] / 128), j = floor(p[1] / 128), nearby = new Set();
     for (let x = i - 2; x <= i + 2; x++) for (let z = j - 2; z <= j + 2; z++)
       for (const other of used.get(cell(x, z)) ?? []) if (other !== road && other.road) nearby.add(other);
@@ -587,6 +548,44 @@ function district(plan, fields, paving, lanes, shade, rng) {
     reserve(p, p, r);
   }
 
+  // Walk out through the gate on its existing bearing. Only this first
+  // short length can cross its own setback; even here, check the full width
+  // against the water, intersecting runways and every other airport plot.
+  function access(start, heading, owner, coast = false) {
+    const route = [start];
+    function step(a, bearing, span, except) {
+      const b = [a[0] + span * cos(bearing), a[1] + span * sin(bearing)];
+      const steps = ceil(span / 18);
+      for (let i = 0; i < steps; i++)
+        if (plan.isReserved(...between(a, b, (i + .5) / steps), span / (2 * steps) + 10, except)) return;
+      if (!plan.isReserved(...b, 14)) return b;
+    }
+    const exit = step(start, heading, 62, owner);
+    if (!exit) return;
+    route.push(exit);
+    for (let i = 0; i < (coast ? 10 : 6); i++) {
+      const p = route.at(-1);
+      if (connect(null, p, route.at(-2))) break;
+      const bend = .38 * sin(.006 * p[0] + .008 * p[1]);
+      let q;
+      for (const turn of [bend, -.57, .57, -1.16, 1.16]) {
+        q = step(p, heading + turn, 126 + 26 * cos(i));
+        if (q) { heading += turn; break; }
+      }
+      if (!q || route.some(a => length(q, a) < 80)) break;
+      route.push(q);
+    }
+    for (let i = 1; i < route.length; i++) {
+      const a = route[i - 1], b = route[i];
+      pave(a, b, coast && i === 1 ? 14.5 : 10.6);
+      if (i === 1) continue;
+      for (const side of sides) {
+        if (i % 3 || side > 0) yards.unshift([a, b, side, !coast && side < 0 && i === 2]);
+        else hedges.push([a, b, 19]);
+      }
+    }
+  }
+
   // Long native roads form the spine of an asymmetric fan of smaller
   // lanes. Successive frontages have independent widths and staggered ends;
   // a field, a service plot and its shelterbelt all use the same four stakes.
@@ -611,14 +610,14 @@ function district(plan, fields, paving, lanes, shade, rng) {
           const r = front(end), u = back(end + taper * (1 - 2 * end / span));
           const center = between(between(p, r, .5), between(q, u, .5), .5);
           const rad = max(...[p, q, r, u].map(v => length(v, center)));
-          const service = streetFront && urban && rng() < .57 + .34 * cos(t / 278 - phase);
+          const service = streetFront && urban && rng() < .71 + .31 * cos(t / 278 - phase);
           if (end - t > 42 && !plan.isReserved(...center, rad) && rng() > .16) {
             let plot = [p, r, u, q].map(v => between(v, center, clamp(13 / rad, .045, .22)));
             if (rng() < .48) plot = [plot[1], plot[2], plot[3], plot[0]];
             fields.quad(...plot, service ? 0x778052 : pick(crops), true);
             if (rng() < .43 && urban) candidates.push([...plot[2], 15]);
             parcels++;
-          } else if (urban && !service) grove(center, clamp(rad * .42, 22, 74));
+          } else if (urban && !service) copses.push([center, clamp(rad * .65, 34, 106)]);
           if (service) {
             const works = rng() < (j === 1 ? .14 : .42);
             yards.push([p, r, side, works]);
@@ -626,8 +625,8 @@ function district(plan, fields, paving, lanes, shade, rng) {
           }
           if (j && streetFront) roads.push([p, r, 8.6]);
           if (t && rng() < (service ? .66 : .24)) roads.push([p, q, service ? 7.6 : 4.5]);
-          else if (urban && rng() < .32) hedge(p, q, 9 + rng() * 8);
-          if (urban && !streetFront && rng() < .52) hedge(p, r, 8 + rng() * 14);
+          else if (urban && rng() < .54) hedges.push([p, q, 13 + rng() * 10]);
+          if (urban && !streetFront && rng() < .69) hedges.push([p, r, 12 + rng() * 14]);
           t = end; p = r; q = u;
         }
         front = back;
@@ -649,24 +648,47 @@ function district(plan, fields, paving, lanes, shade, rng) {
     }
     pending.reverse();
   }
+  for (const approach of plan.access.approaches) {
+    const last = approach.route.at(-1);
+    if (last) access([last.x, last.z], last.a, approach, true);
+  }
+  for (const [object, { gate }] of plan.access.courts) access(gate, 0, object);
+  for (const { surface, plot, at } of plan.fields) if (plot) {
+    const u = plot.side * (surface.width / 2 + 239);
+    access(at(u, plot.along), (plot.side < 0 ? PI : 0) - surface.heading, surface);
+  }
   for (const road of network.slice()) if (road.radius > 5) {
     connect(road, road.a, road.b);
     connect(road, road.b, road.a);
   }
-  for (const o of plan.objects) if (o.id === 48 || o.id === 49) {
-    const x = (o.minX + o.maxX) * .5, z = (o.minZ + o.maxZ) * .5;
-    if (o.maxZ - o.minZ > o.maxX - o.minX) reserve([x, o.minZ - 380], [x, o.maxZ + 380], 87);
-    else reserve([o.minX - 380, z], [o.maxX + 380, z], 87);
+
+  // An isolated village needs its own connected street, not a causeway
+  // across the shipping channel. Fit the whole loop on surveyed ground.
+  for (const { minX, maxX, minZ, maxZ } of plan.islets) {
+    const x = (minX + maxX) / 2, z = (minZ + maxZ) / 2;
+    const r = min(maxX - minX, maxZ - minZ) * .26;
+    if (r < 300 || plan.isReserved(x, z, r + 60)) continue;
+    const loop = Array.from({ length: 10 }, (_, i) => {
+      const a = i * PI / 5;
+      return [x + r * .89 * sin(a), z + r * (.46 * cos(a) + .15 * sin(a) + .08 * cos(3 * a))];
+    });
+    for (const [i, a] of loop.entries()) {
+      const b = loop[(i + 1) % loop.length];
+      pave(a, b, 9);
+      if (i % 4) yards.push([a, b, 1, i === 6]);
+    }
+    pave(loop[2], loop[8], 7);
+    yards.push([loop[2], loop[8], 1, false]);
   }
 
   for (const [a, b, side, works] of yards) {
-    if (stock.length > 4200) break;
+    if (stock.length > 6400) break;
     const span = length(a, b), c = (b[0] - a[0]) / span, s = (b[1] - a[1]) / span;
     const angle = atan2(s, c);
     for (let t = 10; t < span; ) {
-      const w = works ? 22 + 16 * rng() : 11 + 9 * rng(), d = w * ((works ? .55 : .64) + rng() * .26);
-      const h = works ? 6 + rng() * 4 : 4 + rng() * 3;
-      t += w + 6 + rng() * (works ? 18 : 9);
+      const w = works ? 22 + 16 * rng() : 13 + 9 * rng(), d = w * ((works ? .55 : .64) + rng() * .26);
+      const h = works ? 7 + rng() * 5 : 4.5 + rng() * 3 + (rng() < .37 ? 3.4 : 0);
+      t += w + 5 + rng() * (works ? 15 : 7);
       if (t >= span - 4) break;
       const set = d + (works ? 22 : 16) + rng() * 7, u = t - w * .5;
       const at = (x, z) => [a[0] + c * (u + x) - s * (set + z) * side, a[1] + s * (u + x) + c * (set + z) * side];
@@ -676,6 +698,7 @@ function district(plan, fields, paving, lanes, shade, rng) {
       if (!free(center, radius) || !free(at(0, -d * .62), radius) ||
           plan.isReserved(...at(0, -set * .35), hypot(w * .65, set * .65) + 5)) continue;
       reserve(center, center, radius);
+      gardens.push([at(0, -set + 5), at(0, d * .58), w * .64]);
       const box = (x, y, z, width, height, depth, color) => {
         const [px, pz] = at(x, z);
         stock.push([px, y, pz, width, height, depth, angle, color]);
@@ -691,34 +714,257 @@ function district(plan, fields, paving, lanes, shade, rng) {
       if (works) {
         box(0, h, 0, w + 1.2, .65, d + 1.24, 0xbbc1be);
         for (const x of [-.3, .0, .3]) box(x * w, h + .48, 0, 1.7, .46, d * .77, 0x788c93);
-        for (let i = 0; i < 5; i++) {
+        for (let i = 0; i < 5; i++)
           pad(w * .49 - i * 3.4, -d * .97, .24, 5.5, 0xf0e5b3);
-          if (rng() < .66) box(w * .49 - i * 3.4 - 1.65, .84, -d * .81, 2.1, 1.68, 4.7, pick(roofs));
-        }
       } else {
         gables.push([center[0], h, center[1], w + 1.5, d * .22, d + 1.4, angle, pick(roofs)]);
+        if (h > 7.6) box(0, h - 5.45, 0, w + .1, 1.3, d + .12, 0x516266);
         if (rng() < .48) box(-w * .2, 1.47, -d * .7, 5.4, 2.94, d * .48, 0xa49d88);
-        candidates.push([...at(w * .64, -d - 5), 7 + rng() * 5]);
-        if (rng() > .38) candidates.push([...at(-w * .6, d + 6), 9 + rng() * 7]);
+        if (rng() < .37) box(w * .31, h + d * .16, -d * .17, 1.6, d * .36, 1.5, 0x9b7964);
+        candidates.push([...at(w * .55, d + 10), 11 + rng() * 8]);
+        if (rng() > .38) candidates.push([...at(-w * .46, d + 16), 9 + rng() * 7]);
       }
       sites++;
     }
   }
-  for (const [x, z, h] of candidates) plant([x, z], h);
-  return { plant, trees, stock, gables, parcels, sites, streets };
+  for (const lot of gardens) reserve(...lot);
+  return { free, network, candidates, hedges, copses, stock, gables, parcels, sites, streets };
 }
 
-function shelterbelts(GE, group, assets, trees, m, rng) {
-  const leaves = [], stems = [];
-  const tints = [0xaed1c5, 0xfff1b2, 0xc2dcaf, 0xa3c8b4, 0xdae2bf, 0xf2d594];
-  // Keep the same scattered subset of whole trees (including their ground
-  // contact) on Balanced rather than deleting entire rows of windbreaks.
-  const approach = [], headland = [], inland = [];
-  for (const tree of trees) {
-    if (tree[3]) headland.push(tree);
-    else if (hypot(tree[0], tree[1]) < 2800) approach.push(tree);
-    else inland.push(tree);
+// Give each airport and each bank its own planting budget. Long native
+// shorelines otherwise exhaust a global limit before the far bank is seen.
+function woodland(plan, town, banks) {
+  const rng = random(59397), cells = new Map(), zones = [], stems = new Set();
+  const { free } = town;
+  const strips = plan.strips.map(s => ({ ...s, c: cos(s.heading), s: sin(s.heading) }));
+  // Beyond the clear 480 m runout, leave room under a three-degree glide
+  // path for the spread of a full nursery crown, not just its central stem.
+  function heightLimit(x, z, h) {
+    for (const strip of strips) {
+      const dx = x - strip.centerX, dz = z - strip.centerZ;
+      if (abs(dx * strip.c - dz * strip.s) > strip.width / 2 + 75) continue;
+      h = min(h, .032 * (abs(dx * strip.s + dz * strip.c) - strip.length / 2 - 40));
+    }
+    return h;
   }
+  function zone(x, z, radius, limit) {
+    zones.push({ x, z, radius, limit, trees: 0, scrub: 0, specimens: 0 });
+  }
+  for (const { surface: { centerX: x, centerZ: z } } of plan.fields) {
+    if (zones.some(p => hypot(p.x - x, p.z - z) < 3800)) continue;
+    if (zones.length === 6) break;
+    if (zones.length) zone(x, z, 3400, 4200);
+    else zone(x, z, 5200, 26000);
+  }
+  for (const { end: [x, , z], id } of plan.access.approaches.slice(0, 8)) {
+    const major = id === 48 || id === 49;
+    zone(x, z, major ? 3450 : 2100, major ? 8800 : 1900);
+  }
+  function region(x, z) {
+    let closest, range = Infinity;
+    for (const p of zones) {
+      const d = (p.x - x) ** 2 + (p.z - z) ** 2;
+      if (d < p.radius * p.radius && d < range) { closest = p; range = d; }
+    }
+    return closest;
+  }
+  function cell(x, z) {
+    const i = floor(x / 1200), j = floor(z / 1200), key = i * 65536 + j;
+    if (!cells.has(key)) cells.set(key, { x: (i + .5) * 1200, z: (j + .5) * 1200,
+      trees: [], detail: [], brush: [], grass: [] });
+    return cells.get(key);
+  }
+  function plant([x, z], height, slender = false, specimen = false) {
+    const p = region(x, z);
+    if (!p || p.trees >= p.limit) return;
+    const key = floor(x / 8) * 65536 + floor(z / 8);
+    if (stems.has(key)) return;
+    const detailed = specimen && p.specimens < min(128, p.limit / 85);
+    const width = slender ? .16 + .085 * rng() : .44 + .23 * rng();
+    const h = heightLimit(x, z, min(40, height)), w = h * width;
+    if (h <= 0 || !free([x, z], detailed ? h : 1.19 * w)) return;
+    const batch = cell(x, z), pine = !slender && rng() < .29;
+    if (detailed) {
+      batch.detail.push({ x, z, h, pine });
+      p.specimens++;
+    } else batch.trees.push({ x, z, h, w, pine });
+    stems.add(key);
+    p.trees++;
+  }
+  function scrub([x, z], h) {
+    const p = region(x, z);
+    if (!p || p.scrub >= p.limit * .49) return;
+    const w = h * (.94 + .48 * rng());
+    if (!free([x, z], 1.19 * w)) return;
+    cell(x, z).brush.push([x, -.15 * h, z, w, h, w * .77, rng() * PI, rng() < .55 ? 0xb2cf88 : 0x8bbb9c]);
+    p.scrub++;
+  }
+  function wood([x, z], radius, count, angle) {
+    const area = region(x, z);
+    if (!area || area.trees >= area.limit || plan.isWater(x, z)) return;
+    const c = cos(angle), s = sin(angle), rise = 22 + 11 * rng();
+    for (let i = 0; i < count; i++) {
+      const a = rng() * 2 * PI, r = Math.sqrt(rng()), u = radius * r * cos(a), v = radius * r * sin(a) * .61;
+      const p = [x + u * c - v * s, z + u * s + v * c];
+      if (r > .76 && i % 3 === 0) scrub(p, 3.4 + 5.2 * rng());
+      else plant(p, rise * (1.23 - .54 * r + .36 * rng()));
+    }
+  }
+
+  for (const field of plan.fields) {
+    const { surface: { width, length }, at, plot } = field;
+    for (const side of sides) {
+      // Only mown turf belongs inside the runway setback. Keep it behind
+      // the lights, between thresholds and clear of the actual taxi links.
+      for (let v = 29 - length / 2; v < length / 2 - 29; v += 9 + 17 * rng()) {
+        const u = side * (width / 2 + 8 + 5 * rng()), dry = rng() < .33;
+        if (field.taxiLink(side, v) || !field.free(u, v, 5)) continue;
+        for (let i = 0; i < 12; i++) {
+          const t = v + 6 * rng() - 3, [x, z] = at(u + 4 * rng() - 2, t);
+          if (field.taxiLink(side, t)) continue;
+          const w = .88 + 1.07 * rng();
+          cell(x, z).grass.push([x, 0, z, w, .35 + .38 * rng(), w, PI * rng(), dry ? 0xffebc4 : 0xcdeaaa]);
+        }
+      }
+      // Shelterbelts break at the terminal, then resume on its land side.
+      for (let v = -length / 2 - 235; v < length / 2 + 235; v += 9 + rng() * 7) {
+        const court = plot?.side === side && abs(v - plot.along) < plot.half + 24;
+        const edge = width / 2 + (court ? 273 : 87);
+        const size = 22 + 7 * cos(.012 * v) + 4 * sin(.026 * v + side);
+        for (let i = 0; i < 4; i++) {
+          const u = edge + 16 + i * 19 + rng() * 23, p = at(side * u, v + rng() * 15);
+          if (i === 3 && size < 22) continue;
+          plant(p, size * (.76 + rng() * .53), i === 0 && !court, i === 1 && rng() < .21);
+        }
+        scrub(at(side * (edge + 8 + rng() * 12), v), 4 + 3 * rng());
+      }
+    }
+  }
+  for (const [object] of plan.access.courts) for (const side of sides) {
+    for (let t = -43; t < 70; t += 12) {
+      const x = side < 0 ? object.minX - 43 : object.maxX + 43;
+      plant([x, (object.minZ + object.maxZ) / 2 + t], 17 + 10 * rng(), false, true);
+    }
+  }
+  for (const [x, z, h] of town.candidates) plant([x, z], h);
+
+  // Riparian succession: low scrub above the strand, broad trees behind
+  // it, then a second, irregular line of larger woods on the higher bank.
+  for (const { x, z, nx, nz, span, dry, swell } of banks) {
+    const area = region(x, z);
+    if (!area || area.trees >= area.limit * .67) continue;
+    const at = (d, u) => [x + nx * d + nz * u, z + nz * d - nx * u];
+    const depth = 81 + 39 * sin(.008 * z - .007 * x) + 33 * swell;
+    for (let i = 0; i < min(52, span * .49); i++) {
+      const u = (rng() - .5) * span, f = rng();
+      if (i % 4 === 0) scrub(at(dry * .57 + f * 27, u), 3 + 5 * rng());
+      else plant(at(14 + dry * .76 + f * depth, u), 14 + 13 * f + 12 * rng(), false, i === 1);
+    }
+    if (rng() < .31) wood(at(dry + depth + rng() * 206, 0), 71 + rng() * 97, 62, atan2(-nx, nz));
+  }
+
+  // Follow real field stakes and road shoulders, rather than a second
+  // planting grid. Vary the species by run instead of by individual stem.
+  function row(a, b, h, offset) {
+    const span = length(a, b), narrow = rng() < .38;
+    const dx = (a[1] - b[1]) / span, dz = (b[0] - a[0]) / span;
+    for (let t = 6; t < span - 4; t += 7 + 9 * rng()) {
+      const [x, z] = between(a, b, t / span);
+      const p = region(x, z);
+      if (!p || p.trees > p.limit * .86) continue;
+      const d = offset + rng() * 5 - 2.5, q = [x + dx * d, z + dz * d];
+      if (rng() < .83) plant(q, h * (.72 + .55 * rng()), narrow);
+      if (rng() < .47) scrub(q, 3.4 + 4.3 * rng());
+    }
+  }
+  for (const { a, b, radius } of town.network) {
+    if (rng() < .52) row(a, b, 16 + 10 * rng(), (rng() < .5 ? 1 : -1) * (radius + 17));
+  }
+  for (const [a, b, h] of town.hedges) row(a, b, h, 0);
+  for (const [p, r] of town.copses) wood(p, r, 47, rng() * PI);
+  for (const p of zones) {
+    // Overlap elongated stands to form larger connected woodland with
+    // clearings between the fingers. Bias the first tier toward the town.
+    for (let i = 0; i < p.limit / 32 && p.trees < p.limit; i++) {
+      const a = 2 * PI * rng(), distance = p.radius * (.07 + .9 * rng());
+      const x = p.x + distance * cos(a), z = p.z + distance * sin(a);
+      const angle = 1.8 * sin(x * .0011 + z * .00074), r = 56 + 128 * rng();
+      wood([x, z], r, ceil(r * .65), angle);
+      wood([x + cos(angle) * r, z + sin(angle) * r], r * .71, ceil(r * .42), angle + .5);
+    }
+  }
+  // Keep silhouettes beyond the last detailed stands. A small shared
+  // fringe per district follows the neighbouring bank and scattered farms.
+  for (const p of zones) {
+    if (p.limit < 8000) continue;
+    const trees = [], reach = p.radius + 4300;
+    function outcrop(x, z, angle) {
+      if (region(x, z) || !free([x, z], 28)) return;
+      for (let i = -5; i <= 5; i++) {
+        const a = x + cos(angle) * i * 17 + rng() * 27, b = z + sin(angle) * i * 17 + rng() * 27;
+        const h = heightLimit(a, b, 23 + 15 * rng()), w = .68 * h;
+        if (h > 0 && free([a, b], 1.19 * w)) trees.push({ x: a, z: b, h, w, pine: i % 4 === 0 });
+      }
+    }
+    for (const { x, z, nx, nz, dry } of banks) {
+      if (trees.length > 980) break;
+      if (hypot(x - p.x, z - p.z) < reach && rng() < .46)
+        outcrop(x + nx * (dry + 44), z + nz * (dry + 44), atan2(-nx, nz));
+    }
+    for (let i = 0; i < 254 && trees.length < 1770; i++) {
+      const a = 2 * PI * rng(), d = p.radius + 4200 * rng();
+      outcrop(p.x + d * cos(a), p.z + d * sin(a), a + rng());
+    }
+    if (trees.length) cells.set(p, { x: p.x, z: p.z, trees, detail: [], brush: [], grass: [], reach });
+  }
+
+  // The island woods sit a full channel away from either landing. Retain
+  // their profile through the middle distance in one crown/stem pair each.
+  for (const island of plan.islets.slice(0, 8)) {
+    const x = (island.minX + island.maxX) / 2, z = (island.minZ + island.maxZ) / 2;
+    const trees = [], center = [x, z], rim = island.mesh.vertices.map(p => [p.x, p.z]);
+    const depth = min(island.maxX - island.minX, island.maxZ - island.minZ);
+    for (const [i, a] of rim.entries()) {
+      const b = rim[(i + 1) % rim.length], span = length(a, b);
+      for (let t = 4; t < span && trees.length < 1800; t += 11 + rng() * 8) {
+        const p = between(a, b, t / span);
+        const run = 3 + 2 * sin(.008 * p[0] - .013 * p[1]) + 1.6 * cos(.011 * p[0] + .006 * p[1]);
+        for (let j = 0; j < run; j++) {
+          const inset = min(.73, (26 + 17 * j + rng() * 61) / max(1, length(p, center)));
+          const [a, b] = between(p, center, inset);
+          const h = heightLimit(a, b, (depth < 600 ? 11 : 21) + 14 * rng() + j * 1.4), w = h * .63;
+          if (h > 0 && free([a, b], 1.19 * w)) trees.push({ x: a, z: b, h, w, pine: j % 3 === 1 });
+        }
+      }
+    }
+    if (trees.length) cells.set(island, { x, z, trees, detail: [], brush: [], grass: [], reach: 5400 });
+  }
+  return cells;
+}
+
+function shelterbelts(GE, group, assets, cells, m, shapes) {
+  const rng = random(6131), stands = [];
+  const tints = [0x9ed6d3, 0xeff7ab, 0xb8e8b3, 0x97cfb7, 0xd5e7bf, 0xf6d789];
+  let nursery;
+  const trunk = new GE.CylinderGeometry(.48, 1, 1, 3, 1, true).translate(0, .5, 0);
+  const color = new GE.Float32BufferAttribute(trunk.attributes.position.count * 3, 3);
+  for (let i = 0; i < color.count; i++) {
+    const gain = .63 + .37 * trunk.attributes.position.getY(i);
+    color.setXYZ(i, gain, gain, gain);
+  }
+  trunk.setAttribute('color', color);
+  const crown = canopy(GE), shade = new GE.PlaneGeometry(2, 2).rotateX(-PI / 2);
+  const turf = GE.sward(false);
+  shapes.add(crown); shapes.add(trunk); shapes.add(shade); shapes.add(turf.geometry);
+  // Sward normals point up on both sides of a blade. DoubleSide would
+  // invert them on the backs of the fans, leaving black bars at low angles.
+  const front = Array.from(turf.geometry.index.array);
+  turf.geometry.setIndex([...front, ...front.reverse()]);
+  m.grass = new GE.MeshStandardMaterial({ map: turf.map, vertexColors: true,
+    color: new GE.Color(2.22, 1.56, 3.2), alphaTest: .24, alphaToCoverage: true, roughness: .95 });
+  m.grass.userData.noShadow = true;
+  // A stable, spatially mixed prefix makes whole-tree LOD changes cheap;
+  // neither a quality switch nor a flight through a cell rewrites matrices.
   function shuffle(items) {
     for (let i = items.length - 1; i > 0; i--) {
       const j = floor(rng() * (i + 1));
@@ -726,21 +972,68 @@ function shelterbelts(GE, group, assets, trees, m, rng) {
     }
     return items;
   }
-  const selected = shuffle(approach).slice(0, 2640);
-  selected.push(...shuffle(headland).slice(0, 2380));
-  selected.push(...shuffle(inland).slice(0, 7200 - selected.length));
-  for (const [x, z, h] of shuffle(selected)) {
-    const w = h * (.24 + .24 * rng()), yaw = rng() * PI;
-    leaves.push([x, 0, z, w, h, w * .89, yaw, tints[floor(rng() * tints.length)]]);
-    stems.push([x, 0, z, h * .022, h * .68, h * .022, yaw, 0x57402b]);
+  for (const { x, z, trees, detail, brush, grass, reach } of cells.values()) {
+    const stand = { x, z, reach, count: 0, nursery: [] };
+    stands.push(stand);
+    const leaves = [], stems = [], shadows = [];
+    if (detail.length && assets?.wood && assets.leaves) {
+      nursery ??= GE.nursery(false, assets.wood, assets.leaves);
+      const { plant, trunks, branches, crowns } = nursery(detail.length);
+      for (const { x, z, h, pine } of detail) {
+        plant(x, -.1, -z, h, h * (pine ? .57 : .36), h * (pine ? .02 : .027), pine);
+        shadows.push([x + .42 * h, .012, z + .3 * h, .78 * h, 1, .64 * h, .613, 0x162019]);
+      }
+      for (const mesh of [trunks, branches, crowns]) {
+        mesh.name = 'Flight / airport pines';
+        mesh.receiveShadow = true;
+        mesh.computeBoundingSphere();
+        stand.nursery.push(mesh);
+        group.add(mesh);
+      }
+      stand.count = detail.length;
+    } else for (const t of detail) trees.push({ ...t, w: t.h * .51 });
+    for (const { x, z, h, w, pine } of shuffle(trees)) {
+      const yaw = rng() * PI, split = pine ? .36 : 0;
+      leaves.push([x, h * split, z, w, h * (1 - split), w * .9, yaw, tints[floor(rng() * tints.length)]]);
+      stems.push([x, 0, z, h * .024, h * .72, h * .024, yaw, assets?.wood ? 0xf6e5c9 : 0x59402b]);
+      if (!reach) shadows.push([x + .42 * h, .012, z + .3 * h, .38 * h + .74 * w, 1, w * 1.14, .613, 0x122119]);
+    }
+    if (leaves.length) {
+      stand.canopies = instances(GE, group, 'bay canopies', crown, assets?.leaves ?? m.solid, leaves);
+      stand.trunks = instances(GE, group, 'grove trunks', trunk, assets?.wood ?? m.solid, stems);
+    }
+    if (shadows.length) stand.shade = instances(GE, group, 'grove shade', shade, m.canopyShade, shadows);
+    if (brush.length) stand.brush = instances(GE, group, 'low hedges', crown, assets?.leaves ?? m.solid, shuffle(brush));
+    if (grass.length) stand.grass = instances(GE, group, 'mown verges', turf.geometry, m.grass, shuffle(grass));
   }
-  const trunk = new GE.CylinderGeometry(.48, 1, 1, 3, 1, true).translate(0, .5, 0);
-  const crown = canopy(GE);
-  return [
-    instances(GE, group, 'bay canopies', crown, assets?.leaves ?? m.solid, leaves),
-    instances(GE, group, 'grove trunks', trunk, m.solid, stems),
-    instances(GE, group, 'grove shade', crown.clone(), m.canopyShade, leaves),
-  ];
+
+  let trees = 0, shrubs = 0, tufts = 0;
+  function thin(mesh, amount) {
+    if (!mesh) return 0;
+    mesh.count = Math.round(mesh.instanceMatrix.count * amount);
+    mesh.visible = mesh.count > 0;
+    return mesh.count;
+  }
+  function update(high, x, z) {
+    trees = shrubs = tufts = 0;
+    for (const stand of stands) {
+      const d = max(0, hypot(x - stand.x, z - stand.z) - (stand.reach ?? 740)) * (high ? 1 : 1.22);
+      const cover = clamp(1.28 - d / 4660, 0, high ? 1 : .73);
+      const close = d < 2300;
+      for (const mesh of stand.nursery) mesh.visible = close;
+      if (close) trees += stand.count;
+      trees += thin(stand.canopies, cover);
+      thin(stand.trunks, cover);
+      if (stand.shade) {
+        const n = stand.shade.instanceMatrix.count - stand.count;
+        stand.shade.count = close ? stand.count + Math.round(n * min(cover, (2300 - d) / 820)) : 0;
+        stand.shade.visible = stand.shade.count > 0;
+      }
+      shrubs += thin(stand.brush, clamp((2210 - d) / 1140, 0, high ? 1 : .63));
+      tufts += thin(stand.grass, clamp((470 - d) / 320, 0, high ? 1 : .64));
+    }
+  }
+  return { update, diagnostics: () => ({ trees, shrubs, tufts }) };
 }
 
 export function buildOriginalTerrain(GE, plan, assets) {
@@ -752,9 +1045,11 @@ export function buildOriginalTerrain(GE, plan, assets) {
     strand: new GE.MeshStandardMaterial({ vertexColors: true, transparent: true, depthWrite: false,
       roughness: .86, map: assets?.gravel ?? null }),
     solid: new GE.MeshStandardMaterial({ roughness: .81, flatShading: true }),
-    canopyShade: canopyShade(GE, assets?.leaves),
+    canopyShade: new GE.MeshBasicMaterial({ depthWrite: false, transparent: true, opacity: .43,
+      alphaMap: assets?.leaves?.alphaMap ?? null }),
     shade: new GE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false }),
   };
+  const shapes = new Set();
   let disposed = false;
   function dispose() {
     if (disposed) return;
@@ -762,9 +1057,11 @@ export function buildOriginalTerrain(GE, plan, assets) {
     group.removeFromParent();
     group.traverse(node => {
       if (node.isInstancedMesh) node.dispose();
-      node.geometry?.dispose();
+      if (node.geometry) shapes.add(node.geometry);
     });
     group.clear();
+    for (const shape of shapes) shape.dispose();
+    m.grass?.map.dispose();
     for (const material of Object.values(m)) material.dispose();
     weather.dispose();
   }
@@ -775,28 +1072,31 @@ export function buildOriginalTerrain(GE, plan, assets) {
     const base = sheet(GE, group, 'tidal plain', m.turf, 0, -6);
     const belt = sheet(GE, group, 'outer farmland', m.turf, .001, -5);
     const fields = sheet(GE, group, 'field margins', m.turf, .002, -4);
-    const paving = sheet(GE, group, 'service courts', m.asphalt, .004, -3);
-    const lanes = sheet(GE, group, 'feeder roads', m.asphalt, .006, -2);
-    const coast = sheet(GE, group, 'wrack and shoals', m.strand, .013, -1);
-    const shade = sheet(GE, group, 'roof shadows', m.shade, .011, 0);
-    plain(base);
-    const distant = hinterland(plan, belt);
-    const { plant, trees, stock, gables, parcels, sites, streets } = district(plan, fields, paving, lanes, shade, rng);
-    const { shoreEdges, stones } = strand(plan, coast, plant, rng);
+    const paving = sheet(GE, group, 'service courts', m.asphalt, .004, -3, plan.islets);
+    const lanes = sheet(GE, group, 'feeder roads', m.asphalt, .006, -2, plan.islets);
+    const coast = sheet(GE, group, 'wrack and shoals', m.strand, .013, -1, plan.islets);
+    const shade = sheet(GE, group, 'roof shadows', m.shade, .011, 0, plan.islets);
+    plain(base, plan.islets);
+    const town = district(plan, fields, paving, lanes, shade, rng);
+    const { free, stock, gables, parcels, sites, streets } = town;
+    const distant = hinterland(plan, belt, (...edge) => town.hedges.push(edge));
+    const { shoreEdges, stones, banks } = strand(plan, coast, free, rng);
+    const cells = woodland(plan, town, banks);
     for (const layer of [base, belt, fields, paving, lanes, coast, shade]) layer.finish();
     if (stock.length) instances(GE, group, 'roadside yards', new GE.BoxGeometry(), m.solid, stock);
     if (gables.length) instances(GE, group, 'village roofs', pitchedRoof(GE), m.solid, gables);
     if (stones.length) instances(GE, group, 'tidal rubble', new GE.SphereGeometry(1, 5, 3), m.solid, stones);
-    const groves = shelterbelts(GE, group, assets, trees, m, rng);
+    const groves = shelterbelts(GE, group, assets, cells, m, shapes);
     return {
       group, dispose,
-      setQuality(high) {
+      setQuality(high, x = plan.world.runwayStart?.x ?? 0, z = plan.world.runwayStart?.z ?? 0) {
         if (disposed) return;
-        for (const mesh of groves) mesh.count = ceil(mesh.instanceMatrix.count * (high ? 1 : .58));
+        groves.update(high, x, z);
       },
       diagnostics() {
         return { shoreEdges, parcels: parcels + distant, serviceLots: sites, roadMetres: Math.round(streets),
-          trees: disposed ? 0 : groves[0].count, batches: group.children.length };
+          ...(disposed ? { trees: 0, shrubs: 0, tufts: 0 } : groves.diagnostics()),
+          batches: group.children.filter(mesh => mesh.visible).length };
       },
     };
   } catch (error) {

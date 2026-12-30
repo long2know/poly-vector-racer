@@ -329,15 +329,20 @@ export class FlightScene {
         this.activityApron = { mesh: this.graphics.mesh(mesh), model: frame };
       }
       draws.push(this.activityApron);
+      flight.serviceCars = [];
+      flight.groundCrew = [];
       for (const actor of actors) {
         if (actor.kind === 'walker') {
           this.walkerRig ??= makeWalkerRig(this.graphics);
+          const start = draws.length;
           appendWalker(draws, this.walkerRig, actor);
+          flight.groundCrew.push({ actor, draws: draws.slice(start) });
         } else if (actor.kind === 'aircraft' || actor.kind === 'service-car') {
           const mesh = actor.kind === 'aircraft' ? this.jet : (this.serviceCar ??= makeServiceCar(this.graphics));
           const draw = { mesh, model: pose([actor.x, actor.y, actor.z], actor.yaw, actor.pitch, actor.roll) };
           draws.push(draw);
           if (actor.kind === 'aircraft') flight.traffic.push(draw);
+          else flight.serviceCars.push({ actor, draw });
         } else throw new Error(`Unknown ambient world actor: ${actor.kind}`);
       }
     }

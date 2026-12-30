@@ -377,7 +377,7 @@ function appendTop(mesh, points, colour, material, limit, tint) {
   }
 }
 
-function* drape(mesh, tile, polygon, lift, colour, material, limit, tint) {
+export function* drape(mesh, tile, polygon, lift, colour, material, limit, tint) {
   if (polygon.length < 3) return;
   const { step } = tile, range = pointsBounds(polygon);
   const firstRow = Math.max(0, Math.floor(range[1] / step));
@@ -440,7 +440,7 @@ function join(before, after, direction, width) {
   return [n[0] * length, n[1] * length];
 }
 
-function* drawLine(mesh, tile, part, line, exclusions, limit, tier) {
+export function* drawLine(mesh, tile, part, line, exclusions, limit, tier, streets, resume) {
   const { chunk, bounds } = part, { path } = line;
   const [rawWidth, rawLift, material, colour] = line.style;
   const coarse = tier < 2;
@@ -451,10 +451,14 @@ function* drawLine(mesh, tile, part, line, exclusions, limit, tier) {
   const [w, s, e, n] = toLocal(bounds, tile), span = tile.step * cells;
   const localBox = [Math.max(0, w), Math.max(0, s), Math.min(span, e), Math.min(span, n)];
   if (exclusions?.some(([w, s, e, n]) => w <= localBox[0] && s <= localBox[1] && e >= localBox[2] && n >= localBox[3])) return;
+  let station = 0;
   for (let i = 1; i < path.length && mesh.floatCount < limit; i++) {
     yield;
     const a = path[i - 1], b = path[i], dir = unit(a, b);
     if (!dir) continue;
+    const along = station;
+    station += (b[0] - a[0]) * dir[0] + (b[1] - a[1]) * dir[1];
+    if (resume && i < resume.segment) continue;
     const p = toGround(a, chunk, tile), q = toGround(b, chunk, tile);
     const pPad = i === 1 && onBoundary(a) ? width * 2 : 0, qPad = i === path.length - 1 && onBoundary(b) ? width * 2 : 0;
     const pa = join(unit(path[i - 2], a), dir, dir, width), pb = join(dir, unit(b, path[i + 1]), dir, width);
@@ -464,7 +468,35 @@ function* drawLine(mesh, tile, part, line, exclusions, limit, tier) {
       corner(q, pb, qPad, -1), corner(q, pb, qPad, 1)], localBox);
     if (quad.length < 3) continue;
     const polygons = exclusions?.length ? yield* outsidePatches(quad, exclusions) : [quad];
-    for (const polygon of polygons) yield* drape(mesh, tile, polygon, lift, colour, material, limit);
+    const first = mesh.floatCount;
+    // Retain the source direction across every clipped facet. No extra
+    // native vertices or independent paint meshes are needed.
+    const course = mesh.lanes && line.kind === 'road' &&
+      { start: first / 10, x: p[0], z: p[1], u: dir[0], v: dir[1], width, along };
+    if (course) {
+      // A shared miter has two local station projections. Keep the
+      // supplemental indexed mesh identical to the native triangle soup.
+      mesh.corners?.clear();
+      mesh.lanes.push(course);
+    }
+    // A survey page may end halfway through a clipped bend. Reuse the
+    // identical drape and continue immediately after its final triangle.
+    let skip = i === resume?.segment ? resume.triangles : 0;
+    const target = skip ? {
+      get floatCount() { return mesh.floatCount; },
+      triangle(...args) { if (skip) skip--; else mesh.triangle(...args); },
+    } : mesh;
+    for (const polygon of polygons) yield* drape(target, tile, polygon, lift, colour, material, limit);
+    if (course) {
+      if (mesh.floatCount === first) mesh.lanes.pop();
+      else course.end = mesh.floatCount / 10;
+    }
+    if (streets && mesh.floatCount > first) {
+      let drawn = streets.get(line);
+      if (!drawn) streets.set(line, drawn = new Set());
+      if (mesh.floatCount < limit) drawn.add(i);
+      else drawn.resume = { segment: i, triangles: (mesh.floatCount - first) / 30 };
+    }
   }
 }
 
@@ -483,7 +515,7 @@ function dryAt(tile, x, z) {
   return tile.water[j * side + i] === 0;
 }
 
-function insideRing(points, x, z) {
+export function insideRing(points, x, z) {
   let inside = false;
   for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
     const [a, b] = points[j], [c, d] = points[i];
@@ -494,7 +526,7 @@ function insideRing(points, x, z) {
   return inside;
 }
 
-function* scenerySites(sites, grid, [w, s, e, n], pad, visit, granular = false) {
+export function* scenerySites(sites, grid, [w, s, e, n], pad, visit, granular = false) {
   const { pitch, west, south, cols, rows } = grid;
   const first = Math.max(0, Math.floor((s - pad) / pitch) - south);
   const last = Math.min(rows - 1, Math.floor((n + pad) / pitch) - south);
@@ -511,13 +543,13 @@ function* scenerySites(sites, grid, [w, s, e, n], pad, visit, granular = false) 
   }
 }
 
-function distanceToSegment2(x, z, ax, az, bx, bz) {
+export function distanceToSegment2(x, z, ax, az, bx, bz) {
   const dx = bx - ax, dz = bz - az, length2 = dx * dx + dz * dz;
   const t = length2 ? clamp(((x - ax) * dx + (z - az) * dz) / length2, 0, 1) : 0;
   return (x - ax - t * dx) ** 2 + (z - az - t * dz) ** 2;
 }
 
-function dryCrown(tile, x, z, radius) {
+export function dryCrown(tile, x, z, radius) {
   const { step, water } = tile;
   const left = Math.floor((x - radius) / step), right = Math.ceil((x + radius) / step);
   const bottom = Math.floor((z - radius) / step), top = Math.ceil((z + radius) / step);
@@ -526,9 +558,13 @@ function dryCrown(tile, x, z, radius) {
   return true;
 }
 
-export function* makeAtlasScenery(tile, parts) {
+// Native and Outdoor crowns share the exact same surveyed terrain, ring
+// precedence, wrapped line corridors and footprint tests. Outdoor can sample
+// more densely without expanding the compact native vertex buffers.
+export function* woodlandSites(tile, parts, outdoor) {
   const { x, z, step } = tile, span = step * cells, bounds = atlasBounds(x, z, span);
-  const pitch = step <= 32 ? siteSpacing : step <= 64 ? 2 * siteSpacing : 4 * siteSpacing;
+  const spacing = outdoor ? 16 : siteSpacing;
+  const pitch = step <= 32 ? spacing : step <= 64 ? 2 * spacing : 4 * spacing;
   const west = Math.floor(x / pitch), south = Math.floor(z / pitch);
   const cols = Math.ceil(bounds[2] / pitch) - west, rows = Math.ceil(bounds[3] / pitch) - south;
   const grid = { pitch, west, south, cols, rows }, sites = new Array(cols * rows);
@@ -537,21 +573,23 @@ export function* makeAtlasScenery(tile, parts) {
     yield;
     for (let i = 0; i < cols; i++) {
       // Coarser ground cuts take a subset of the same jittered world sites.
-      const gx = (west + i) * pitch / siteSpacing, gz = (south + j) * pitch / siteSpacing;
-      const u = gx * siteSpacing + siteSpacing * (.17 + .66 * atlasHash(gx, gz, 681));
-      const v = gz * siteSpacing + siteSpacing * (.17 + .66 * atlasHash(gx, gz, 439));
+      const gx = (west + i) * pitch / spacing, gz = (south + j) * pitch / spacing;
+      if (outdoor && atlasHash(gx, gz, 6359) > .64) continue;
+      const u = gx * spacing + spacing * (.17 + .66 * atlasHash(gx, gz, 681));
+      const v = gz * spacing + spacing * (.17 + .66 * atlasHash(gx, gz, 439));
       if (u >= x && u < bounds[2] && v >= z && v < bounds[3]) sites[j * cols + i] = { x: u, z: v, gx, gz, cover: 0 };
     }
   }
   const blockers = [];
   for (const part of parts) {
+    if (outdoor && !atlasSceneryIntersects(part.bounds, bounds)) continue;
     const shift = sceneryShift(part.bounds, bounds), cx = part.chunk.x + shift, cz = part.chunk.z;
     const search = [x - shift - sceneryPad, z - sceneryPad, bounds[2] - shift + sceneryPad, bounds[3] + sceneryPad];
     for (const entry of sceneryEntries(part.scenery, search)) {
       yield;
       if (!inRange(entry.bounds, search)) continue;
       if (entry.kind !== 'landuse') {
-        blockers.push({ entry, cx, cz, shift, coarse: part.chunk.level === 0 });
+        blockers.push({ entry, part, cx, cz, shift, coarse: part.chunk.level === 0 });
       } else if (entry.source === 'osm' && shift === 0 && atlasOverlap(entry.bounds, bounds)) {
         yield* scenerySites(sites, grid, entry.bounds, 0, site => {
           if (site.cover < entry.cover && insideRing(entry.path, site.x - cx, site.z - cz)) site.cover = entry.cover;
@@ -559,55 +597,82 @@ export function* makeAtlasScenery(tile, parts) {
       }
     }
   }
-  let candidates = 0;
-  for (let i = 0; i < sites.length; i++) {
-    yield;
-    const site = sites[i];
-    if (!site) continue;
-    const forest = site.cover === cover.forest, park = site.cover === cover.park, { gx, gz } = site;
-    if (!forest && !park) { sites[i] = null; continue; }
-    const patch = .65 * atlasPattern(site.x, site.z, 128) + .35 * atlasPattern(site.x, site.z, 512);
-    const density = forest ? .65 + .29 * patch : .06 + 1.8 * clamp(patch - .27, 0, .63) ** 2;
-    if (atlasHash(gx, gz, 9127) > density) { sites[i] = null; continue; }
-    const dx = site.x - x, dz = site.z - z, y = rootHeight(dx, dz);
-    const [, treeline] = altitudeBands(site.z);
-    if (y + atlasHash(gx, gz, 37) * 190 > treeline ||
-        Math.abs(rootHeight(dx - 5, dz) - rootHeight(dx + 5, dz)) > 11 ||
-        Math.abs(rootHeight(dx, dz - 5) - rootHeight(dx, dz + 5)) > 11) { sites[i] = null; continue; }
-    const tree = atlasTree(y, site.z, forest, gx, gz);
-    if (!dryCrown(tile, dx, dz, tree.radius)) { sites[i] = null; continue; }
-    site.y = y;
-    site.tree = tree;
-    candidates++;
-  }
-  if (!candidates) return { vertices: null, trees: 0 };
+  if (outdoor) yield* outdoor.reserve(sites, grid);
+  else if (!sites.some(site => site && (site.cover === cover.forest || site.cover === cover.park))) return null;
 
-  for (const { entry, cx, cz, shift, coarse } of blockers) {
+  for (const { entry, part, cx, cz, shift, coarse } of blockers) {
     yield;
     const { bounds: [w, s, e, n], path, kind } = entry;
     if (kind === 'building') {
       yield* scenerySites(sites, grid, [w + shift, s, e + shift, n], sceneryPad, site => {
-        const tx = site.x - cx, tz = site.z - cz, r2 = (site.tree.radius + 1) ** 2;
-        if (insideRing(path, tx, tz) || path.some(([a, b], i) => {
+        const tx = site.x - cx, tz = site.z - cz;
+        if (insideRing(path, tx, tz)) { site.blocked = true; return; }
+        let d2 = Infinity;
+        for (let i = 0; i < path.length; i++) {
+          const [a, b] = path[i];
           const [u, v] = path[(i + 1) % path.length];
-          return distanceToSegment2(tx, tz, a, b, u, v) < r2;
-        })) site.blocked = true;
+          d2 = Math.min(d2, distanceToSegment2(tx, tz, a, b, u, v));
+        }
+        const gap = Math.sqrt(d2) - 1;
+        site.room = Math.min(site.room ?? Infinity, gap);
+        if (outdoor) site.wall = Math.min(site.wall ?? Infinity, gap);
       });
       continue;
     }
     const width = (coarse ? Math.max(entry.style[0], Math.min(86, step * .037)) : entry.style[0]) * 1.8 + 1;
+    let drawn = outdoor?.streets?.get(entry);
+    if ((!drawn || drawn.resume) && outdoor?.minor && shift === 0 && !coarse && kind === 'road' && entry.source === 'osm' &&
+        entry.style[0] >= 2.7 && entry.style[0] <= 5) {
+      const extra = yield* outdoor.minor(part, entry, drawn?.resume);
+      if (extra) drawn = drawn ? new Set([...drawn, ...extra]) : extra;
+    }
     for (let i = 1; i < path.length; i++) {
       yield;
       const [a, b] = path[i - 1], [c, d] = path[i];
       const segment = [cx + Math.min(a, c), cz + Math.min(b, d), cx + Math.max(a, c), cz + Math.max(b, d)];
       if (!inRange(segment, bounds, sceneryPad)) continue;
       yield* scenerySites(sites, grid, segment, sceneryPad, site => {
-        if (distanceToSegment2(site.x - cx, site.z - cz, a, b, c, d) < (width + site.tree.radius) ** 2)
-          site.blocked = true;
+        const gap = Math.sqrt(distanceToSegment2(site.x - cx, site.z - cz, a, b, c, d)) - width;
+        site.room = Math.min(site.room ?? Infinity, gap);
+        if (gap < 28) site.verge = true;
+        if (drawn?.has(i)) outdoor.address(site, cx + a, cz + b, cx + c, cz + d, entry.style[0]);
       });
     }
   }
+  if (outdoor?.district) yield* outdoor.district(sites, grid);
+  let candidates = 0;
+  for (let i = 0; i < sites.length; i++) {
+    if (!outdoor || (i & 15) === 0) yield;
+    const site = sites[i];
+    if (!site || site.blocked) continue;
+    const forest = site.cover === cover.forest, park = site.cover === cover.park, { gx, gz } = site;
+    if (site.cover === cover.grass || (!outdoor && !forest && !park) || site.room < 3) { sites[i] = null; continue; }
+    const patch = .65 * atlasPattern(site.x, site.z, 128) + .35 * atlasPattern(site.x, site.z, 512);
+    if (!outdoor) {
+      const density = forest ? .65 + .29 * patch : .06 + 1.8 * clamp(patch - .27, 0, .63) ** 2;
+      if (atlasHash(gx, gz, 9127) > density) { sites[i] = null; continue; }
+    }
+    const dx = site.x - x, dz = site.z - z, y = rootHeight(dx, dz);
+    const treeline = outdoor?.treeline ?? altitudeBands(site.z)[1];
+    const riseX = rootHeight(dx - 5, dz) - rootHeight(dx + 5, dz);
+    const riseZ = rootHeight(dx, dz - 5) - rootHeight(dx, dz + 5);
+    const steep = outdoor ? riseX * riseX + riseZ * riseZ > outdoor.maxRise ** 2 : Math.abs(riseX) > 11 || Math.abs(riseZ) > 11;
+    if (y + atlasHash(gx, gz, 37) * 190 > treeline || steep) { sites[i] = null; continue; }
+    const tree = outdoor ? outdoor.tree(site, y, patch, forest, park) : atlasTree(y, site.z, forest, gx, gz);
+    if (!tree || tree.radius > site.room || !dryCrown(tile, dx, dz, tree.radius)) { sites[i] = null; continue; }
+    if (outdoor) { tree.east = -riseX * .1; tree.north = -riseZ * .1; }
+    site.y = y;
+    site.tree = tree;
+    candidates++;
+  }
+  if (!candidates) return null;
+  return { sites, rows, cols, candidates, rootHeight };
+}
 
+export function* makeAtlasScenery(tile, parts) {
+  const grove = yield* woodlandSites(tile, parts);
+  if (!grove) return { vertices: null, trees: 0 };
+  const { sites, rows, cols, candidates, rootHeight } = grove, { x, z } = tile;
   const mesh = new FeatureGeometry(Math.min(sceneryTriangles, candidates * 13));
   let trees = 0;
   // Spread a capped forest across the tile rather than clipping the last rows off.
@@ -675,8 +740,10 @@ function* taggedBuildings(parts) {
   }
 }
 
-export function* makeAtlasFeatures(tile, parts, sampleAdjacent) {
+export function* makeAtlasFeatures(tile, parts, sampleAdjacent, collectStreets = false) {
   const mesh = new FeatureGeometry(), span = tile.step * cells, bounds = atlasBounds(tile.x, tile.z, span);
+  const streets = collectStreets && tile.step <= 64 ? new Map() : null;
+  if (streets) mesh.lanes = [];
   const limit = atlasFeatureTriangles * 30, lineLimit = limit * .75;
   const layerMask = parts.reduce((mask, part) => mask | part.lineMask, 0), cuts = new Map();
   for (let tier = lineTiers - 1; tier >= 0; tier--) {
@@ -690,7 +757,8 @@ export function* makeAtlasFeatures(tile, parts, sampleAdjacent) {
           yield;
           if (mesh.floatCount >= layerLimit) break;
           const before = mesh.floatCount, category = line.category;
-          yield* drawLine(mesh, tile, part, line, cuts.get(category), layerLimit, tier);
+          const frontage = streets && tier === 2 && line.kind === 'road' && line.style[0] >= 2.7 && line.style[0] <= 8;
+          yield* drawLine(mesh, tile, part, line, cuts.get(category), layerLimit, tier, frontage ? streets : null);
           if (tier > 0 && mesh.floatCount > before) {
             if (!emitted.has(category)) emitted.set(category, new Set());
             emitted.get(category).add(part);
@@ -734,5 +802,5 @@ export function* makeAtlasFeatures(tile, parts, sampleAdjacent) {
       }
     }
   }
-  return { vertices: mesh.data.subarray(0, mesh.floatCount), lineFloats, buildings };
+  return { vertices: mesh.data.subarray(0, mesh.floatCount), lineFloats, buildings, streets, lanes: mesh.lanes };
 }

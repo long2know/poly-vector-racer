@@ -4,6 +4,7 @@ import { surfaceFinish } from './engine/graphics.js';
 import { cross, dot, pose, sub } from './engine/math.js';
 import { triangulate } from './engine/triangulate.js';
 import { fetchWorldJson } from './world-terrain.js';
+import { roadBounds } from './world-ground-roads.js';
 
 const metal = [.69, .74, .72], glass = [.16, .37, .44], pale = [.9, .88, .75];
 const buildingColours = [[.61, .65, .61], [.53, .59, .62], [.43, .56, .63], [.62, .55, .46], [.52, .60, .61]];
@@ -216,8 +217,8 @@ export function worldBuildingAnchor(row) {
   return [ring.reduce((a, p) => a + p[0], 0) / ring.length, ring.reduce((a, p) => a + p[1], 0) / ring.length];
 }
 
-function buildingsGeometry(rows, terrain, volumes) {
-  const mesh = new Builder();
+function buildingsGeometry(rows, terrain, volumes, footprintIndex = false) {
+  const mesh = new Builder(), footprints = [];
   let count = 0;
   for (const row of rows) {
     const [x, z] = worldBuildingAnchor(row);
@@ -239,9 +240,10 @@ function buildingsGeometry(rows, terrain, volumes) {
       mesh.quad([a[0], h - 5, a[2]], a, b, [b[0], h - 5, b[2]], color, surfaceFinish.metalFacade);
     }
     volumes?.push({ id, ring, bottom: h - 5, top: h + height });
+    if (footprintIndex) footprints.push({ polygon: ring, extent: roadBounds(ring) });
     count++;
   }
-  return { mesh, count };
+  return { mesh, count, footprints };
 }
 
 export function prepareWorldBuildings(city, rows, terrain) {
@@ -261,9 +263,17 @@ export class WorldScenery {
       this.airfields.push({ surface: terrain.region.runway, paved: false });
     this.landmarks = (terrain.region.landmarks ?? []).map(location => {
       const builder = landmarkGeometry(location);
-      let anchorHeight = -Infinity;
-      for (let i = 1; i < builder.vertices.length; i += 10) anchorHeight = Math.max(anchorHeight, builder.vertices[i]);
-      return { location, mesh: graphics.mesh(builder, true),
+      let anchorHeight = -Infinity, width = 0, depth = 0;
+      for (let i = 0; i < builder.vertices.length; i += 10) {
+        width = Math.max(width, Math.abs(builder.vertices[i]));
+        anchorHeight = Math.max(anchorHeight, builder.vertices[i + 1]);
+        depth = Math.max(depth, Math.abs(builder.vertices[i + 2]));
+      }
+      const heading = Number.isFinite(location.heading) ? location.heading : location.kind === 'ballpark' ? 1.09 : 0;
+      const c = Math.cos(heading), s = Math.sin(heading);
+      const polygon = [[-width, -depth], [width, -depth], [width, depth], [-width, depth]]
+        .map(([x, z]) => [location.x + x * c + z * s, location.z - x * s + z * c]);
+      return { location, heading, polygon, extent: roadBounds(polygon), mesh: graphics.mesh(builder, true),
         anchorHeight: location.kind === 'golden-gate' ? bridgeDeckTop : anchorHeight };
     });
     this.buildingCount = 0;
@@ -303,7 +313,20 @@ export class WorldScenery {
       return visible;
     });
     frame.landmarkAnchors = this.appendLandmarks(frame.draws, x, z, origin, Math.min(landmarkRange, far));
-    frame.draws.unshift(...tiles.map(({ mesh, offset, shadow }) => ({ mesh, model: pose(sub(offset, origin)), shadow })));
+    const woodland = !ground && frame.outdoor?.flight && this.graphics.requestedStyle !== 'polygonal' && new Map();
+    frame.draws.unshift(...tiles.map(({ mesh, offset, shadow, tile, step, forestTile, lanes }) => {
+      const draw = { mesh, model: pose(sub(offset, origin)), shadow };
+      if (woodland && lanes?.length) draw.lanes = lanes;
+      if (woodland && tile && step <= 128) {
+        // The adapter consumes the visible cut, never a pending child or
+        // simulation sample. WFT1 addresses are tile numbers, Atlas uses metres.
+        const surface = { x: offset[0], z: offset[2], step, heights: tile.heights, water: tile.water };
+        const streets = this.terrain.roads?.meshes.get(tile);
+        woodland.set(tile, { tile: surface, draw, native: [], streets: streets?.kind === 'flight' && streets.mesh });
+      }
+      if (woodland && forestTile) woodland.get(forestTile)?.native.push(draw);
+      return draw;
+    }));
     frame.camera.eye = sub(frame.camera.eye, origin);
     frame.camera.target = sub(frame.camera.target, origin);
     frame.camera.materialOrigin = [origin[0], origin[2]];
@@ -321,6 +344,9 @@ export class WorldScenery {
       if (vehicle) frame.outdoor.vehicle = { ...vehicle, body: rendered(vehicle.body),
         steering: rendered(vehicle.steering), wheels: vehicle.wheels.map(rendered) };
       if (flight) {
+        if (woodland) flight.woodland = { region: this.terrain.region.id, pages: [...woodland.values()],
+          forest: this.terrain.forest, roads: this.terrain.roads?.index, buildings: this.footprints,
+          landmarks: this.landmarks };
         for (const key of ['body', 'canopy', 'gear', 'flame']) if (flight[key]) flight[key] = rendered(flight[key]);
         flight.traffic = flight.traffic.map(rendered);
         if (city && this.city && Math.hypot(this.city.x - x, this.city.z - z) < 8500) flight.blocks = [rendered(city)];
@@ -338,13 +364,12 @@ export class WorldScenery {
       candidates.push({ name: name.trim(), position, priority, metres });
     };
     this.nearbyLandmarks = [];
-    for (const { location, mesh, anchorHeight } of this.landmarks) {
+    for (const { location, mesh, anchorHeight, heading } of this.landmarks) {
       const metres = distance(location.x, location.z);
       if (!(metres < range)) continue;
       const y = ['ballpark', 'spheres'].includes(location.kind)
         ? this.terrain.visualSample(location.x, location.z, 7) : this.terrain.sample(location.x, location.z);
       if (!Number.isFinite(y)) continue;
-      const heading = Number.isFinite(location.heading) ? location.heading : location.kind === 'ballpark' ? 1.09 : 0;
       const model = pose([location.x - origin[0], location.kind === 'golden-gate' ? 0 : y - 1, location.z - origin[2]], heading);
       this.nearbyLandmarks.push(location.name);
       draws.push({ mesh, model, shadow: false });
@@ -387,6 +412,7 @@ export class WorldScenery {
       this.buildingRetryAt = 0;
       if (this.cityMesh) this.graphics.releaseMesh(this.cityMesh);
       this.cityMesh = null;
+      this.footprints = null;
       this.buildingVolumes = null;
       this.buildingCount = 0;
       this.city = city;
@@ -412,7 +438,8 @@ export class WorldScenery {
     if (this.buildingData && detailLevel >= 6 &&
         (!this.cityMesh || detailLevel > this.cityDetail)) {
       const volumes = ground ? [] : null;
-      const { mesh, count } = buildingsGeometry(this.buildingData, this.terrain, volumes);
+      const { mesh, count, footprints } = buildingsGeometry(this.buildingData, this.terrain, volumes, !ground);
+      this.footprints = footprints;
       if (this.cityMesh) this.graphics.releaseMesh(this.cityMesh);
       this.cityMesh = this.graphics.mesh(mesh, true);
       this.buildingCount = count;

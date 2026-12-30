@@ -98,14 +98,14 @@ async function withChrome(run) {
 async function installProbe() {
   const { Graphics } = await import('./engine/graphics.js');
   const original = Graphics.prototype.render, errors = [];
-  let graphics, frame, camera, simulationSeconds;
+  let graphics, draws, frame, camera, simulationSeconds;
   Graphics.prototype.render = function (...args) {
     const submitted = original.apply(this, args);
     const error = this.gl.getError();
     if (error !== this.gl.NO_ERROR) errors.push(error);
     if (submitted) {
       graphics = this;
-      [, camera, , frame, simulationSeconds] = args;
+      [draws, camera, , frame, simulationSeconds] = args;
     }
     return submitted;
   };
@@ -147,6 +147,46 @@ async function installProbe() {
       finest: area.finest, errors: area.errors, pending: area.pending ?? area.terrainPending,
       featurePending: area.featurePending, tileUploads: area.pendingTiles?.length, roadStyle: area.roadStyle,
       status: d.geographicDrive ? '' : document.getElementById('world-stream-status').textContent.trim() };
+  }
+
+  function serviceCars(actors) {
+    const cars = actors.filter(actor => actor.kind === 'service-car');
+    const slots = frame.flight.serviceCars ?? [], outdoor = graphics.outdoor;
+    const placed = [];
+    for (const car of cars) {
+      const slot = slots.find(item => item.actor.id === car.id), draw = slot?.draw, m = draw?.model;
+      if (!m || !draws.includes(draw) || !draw.mesh.count ||
+          Math.hypot(m[12] - car.x, m[13] - car.y, m[14] - car.z) > .001)
+        throw new Error(`Missing submitted apron draw for ${car.id}`);
+      if (outdoor?.environment.replaces(draw)) placed.push(car);
+    }
+    const receipt = { actors: cars.length, slots: slots.length, replaced: placed.length };
+    if (!outdoor) return receipt;
+    const { GE, world, meshes, eye } = outdoor;
+    const legacy = meshes.records.get(slots[0].draw.mesh);
+    receipt.legacy = legacy?.instances.filter(instance => instance.solid.visible).length ?? 0;
+    // Project actual paint-shell vertices, not the native boxes, aircraft or a nominal car size.
+    const matrix = new GE.Matrix4(), point = new GE.Vector3();
+    let widest = 0;
+    world.getObjectByName('Flight / service cars')?.traverseVisible(mesh => {
+      if (!mesh.isInstancedMesh || !mesh.instanceColor) return;
+      const vertices = mesh.geometry.attributes.position;
+      for (let i = 0; i < mesh.count; i++) {
+        mesh.getMatrixAt(i, matrix);
+        matrix.premultiply(mesh.matrixWorld);
+        point.setFromMatrixPosition(matrix);
+        if (!placed.some(car => Math.hypot(point.x - car.x, point.y - car.y, point.z + car.z) < 2)) continue;
+        let left = 1, right = -1;
+        for (let v = 0; v < vertices.count; v++) {
+          point.fromBufferAttribute(vertices, v).applyMatrix4(matrix).project(eye);
+          if (Math.max(Math.abs(point.x), Math.abs(point.y), Math.abs(point.z)) > 1) continue;
+          left = Math.min(left, point.x);
+          right = Math.max(right, point.x);
+        }
+        widest = Math.max(widest, (right - left) * graphics.canvas.width / 2);
+      }
+    });
+    return { ...receipt, widest };
   }
 
   window.__fleet = {
@@ -216,7 +256,9 @@ async function installProbe() {
       const d = stuntRacer.diagnostics();
       const original = graphics.outdoor && frame?.flight?.original;
       const replaced = draw => draw && graphics.outdoor.environment.replaces(draw);
-      return { state: stuntRacer.observe(), camera, simulationSeconds, errors,
+      const state = stuntRacer.observe();
+      return { state, camera, simulationSeconds, errors,
+        service: state.flight?.activity && state.flight.aircraft.onGround ? serviceCars(state.flight.activity.actors) : undefined,
         gaps: ground && graphics.outdoor ? contacts() : undefined,
         world: scenery(d),
         receipt: { backend: d.renderBackend, revision: d.engineRevision, calls: d.engineRenderCalls,
@@ -245,7 +287,7 @@ const profiles = [
   ['original', 'flight:amiga-interceptor'],
 ];
 
-function verifyReceipt({ receipt: r, state: s, errors, gaps, camera, simulationSeconds }, name, track, vehicle) {
+function verifyReceipt({ receipt: r, state: s, errors, gaps, camera, simulationSeconds, service }, name, track, vehicle) {
   const flight = track.startsWith('flight:');
   const kind = flight ? 'flight' : s.city ? 'meridian' : track === 'included:foundry' ? 'foundry' : 'drive';
   const local = baseline && (kind === 'flight' || kind === 'drive');
@@ -259,6 +301,22 @@ function verifyReceipt({ receipt: r, state: s, errors, gaps, camera, simulationS
   assert.equal(r.backend, polygonal ? 'polygonal' : local ? 'local-realistic' : 'game-engine', name);
   assert.ok(r.completed > 0 && r.pending <= 2 && r.submitted === r.completed + r.pending, `${name}: GPU receipts`);
   assert.equal(simulationSeconds, s.tick * r.step, `${name}: not the live simulation time`);
+  if (name === 'original-runway' || name === 'original-service-pass') {
+    const pass = name === 'original-service-pass';
+    assert.ok(s.flight.aircraft.onGround && s.flight.aircraft.gearDown && service, `${name}: not on the apron`);
+    assert.equal(s.tick, pass ? 109 : 63, name);
+    if (!pass) assert.deepEqual([s.time, s.flight.display.headingDegrees], [4.875, 28], name);
+    assert.deepEqual([service.actors, service.slots], [5, 5], `${name}: missing apron traffic`);
+    if (polygonal) assert.equal(service.replaced, 0, `${name}: Polygonal must keep the native cars`);
+    else {
+      const env = r.outdoor.environment;
+      assert.ok(!env.servicePending && !env.serviceError && env.serviceCars > 0, `${name}: ${env.serviceError || 'missing service fleet'}`);
+      assert.equal(service.replaced, env.serviceCars, `${name}: unmatched service replacements`);
+      assert.equal(service.legacy + service.replaced, service.slots, `${name}: duplicated or dropped cars`);
+      if (!pass) assert.equal(service.legacy, 0, `${name}: all five cars are in view, including the far end of the apron`);
+      assert.ok(service.widest > (pass ? 100 : 8), `${name}: no visible Outdoor car body (${service.widest}px)`);
+    }
+  }
   if (polygonal || local) {
     assert.deepEqual([r.calls, r.revision, r.outdoor], [0, null, null]);
     return;
@@ -283,7 +341,7 @@ function verifyReceipt({ receipt: r, state: s, errors, gaps, camera, simulationS
     const aircraft = s.flight.aircraft;
     assert.ok(r.outdoor.environmentReplacedDraws > 0, `${name}: no replacement aircraft or cockpit`);
     assert.equal(environment.aircraftId, vehicle ?? 'f18', `${name}: wrong airframe`);
-    assert.equal(environment.mode, r.camera);
+    assert.equal(environment.mode, aircraft.onGround && r.camera === 'chase' ? 'chase-ground' : r.camera);
     assert.equal(environment.targets, s.flight.training?.props.length ?? Number(Boolean(s.flight.duel)));
     if (track === 'flight:amiga-interceptor') {
       assert.equal(environment.original?.active, true, `${name}: Original scenery absent or in fallback`);
@@ -345,7 +403,7 @@ async function exercise(call) {
     select.dispatchEvent(new Event('change', {bubbles: true}));
   })()`);
   const key = (code, down) => call('Input.dispatchKeyEvent', { code, type: down ? 'keyDown' : 'keyUp',
-    key: code === 'Space' ? ' ' : code.match(/\d$/)?.[0] ?? code.slice(-1).toLowerCase() });
+    key: code === 'Space' ? ' ' : code === 'Equal' ? '=' : code.match(/\d$/)?.[0] ?? code.slice(-1).toLowerCase() });
   const tap = async code => { await key(code, true); await key(code, false); await advance(); };
   async function orbit(dx, dy) {
     const mouse = (type, x, y, button, buttons) => call('Input.dispatchMouseEvent',
@@ -433,13 +491,17 @@ async function exercise(call) {
       name === 'atlas' && await evaluate(`${diag}.worldAtlas.packs.includes('puget-sound-osm')`);
     if (departure || name === 'seattle') await settle(name, mapped);
 
-    async function shot(view, ground = false) {
+    async function shot(view, ground = false, origin = start) {
       const tag = `${name}-${view}`, file = `${tag}.png`;
       await advance(2);
       const sample = await evaluate(`__fleet.sample(${ground})`);
       const { state: current, ...detail } = sample, p = current.player;
       verifyReceipt(sample, tag, track, vehicle);
-      assert.ok(current.tick > start.tick && Math.hypot(p.x - start.player.x, p.z - start.player.z) > 1,
+      if (tag === 'original-runway') {
+        const car = state => state.flight.activity.actors.find(a => a.kind === 'service-car');
+        assert.ok(Math.hypot(car(current).x - car(origin).x, car(current).z - car(origin).z) > 1,
+          `${tag}: apron service traffic must move while the aircraft is parked`);
+      } else assert.ok(current.tick > origin.tick && Math.hypot(p.x - origin.player.x, p.z - origin.player.z) > 1,
         `${tag}: the real WASM vehicle must move`);
       const png = Buffer.from((await call('Page.captureScreenshot', { format: 'png' })).data, 'base64');
       assert.ok(png.length > 20000, `${tag}: empty capture`);
@@ -479,6 +541,28 @@ async function exercise(call) {
     assert.notDeepEqual(cockpit.camera.eye, chase.camera.eye);
     assert.notEqual(cockpit.sha256, chase.sha256);
     await tap('KeyC');
+
+    if (name === 'original' && !baseline) {
+      await click('garage-button');
+      await wait(ready);
+      await click('start-button');
+      await wait(`${state}.phase === 'countdown'`);
+      await advance();
+      const runway = await evaluate(state);
+      await advance(24 + 39, 125); // Countdown, then 4.875 s parked at heading 028.
+      await wait(`document.getElementById('toast').hidden && !${diag}.outdoor?.environment.servicePending`);
+      await shot('runway', false, runway);
+      await tap('KeyV');
+      await tap('Digit2');
+      await key('KeyQ', true);
+      await key('Equal', true);
+      await advance(46, 125);
+      await key('Equal', false);
+      await key('KeyQ', false);
+      await shot('service-pass', false, runway);
+      await tap('Digit5');
+      await tap('KeyV');
+    }
 
     if (departure) {
       if (name === 'world') {

@@ -3,6 +3,7 @@ import { lerp3 } from './math.js';
 import { sample, sides, tau, VehiclePart } from './racer-vehicle-mesh.js';
 import { buildFlightIslands } from './racer-flight-islands.js';
 import { buildOriginalFlight } from './racer-flight-original.js';
+import { createFlightWoodland } from './racer-flight-woodland.js';
 
 export function buildRangeTarget(GE, finishes, kind, lit) {
   const b = new VehiclePart(GE, finishes), ivory = 0xf3f3dd, graphite = 0x334854;
@@ -213,7 +214,7 @@ function fitBuildings(GE, page, source, budget) {
 
 export function createFlightScenery(GE, root, lighting, assets, sourceFor) {
   const fields = new Map(), pages = new Map(), cube = new GE.BoxGeometry();
-  let landscape, activeWorld, originalError;
+  let landscape, woodland, activeWorld, originalError;
   const standard = (color, values) => new GE.MeshStandardMaterial({ color, ...values });
   const lamp = color => new GE.MeshBasicMaterial({ color, toneMapped: false });
   const m = {
@@ -241,9 +242,11 @@ export function createFlightScenery(GE, root, lighting, assets, sourceFor) {
     pages.delete(mesh);
   }
   return {
-    update({ flight, world, player, materialOrigin = [0, 0] }, eye, high) {
+    update({ flight, world, player, materialOrigin = [0, 0] }, eye, high, replaced) {
       if (activeWorld !== world) {
         landscape?.dispose();
+        woodland?.dispose();
+        woodland = null;
         landscape = null;
         originalError = null;
         fields.forEach(removeField);
@@ -275,7 +278,11 @@ export function createFlightScenery(GE, root, lighting, assets, sourceFor) {
         lighting?.bind(landscape.group);
         root.add(landscape.group);
       }
-      landscape?.setQuality(high);
+      landscape?.setQuality(high, x, z);
+      if (flight.woodland && replaced && assets?.wood && assets.leaves) {
+        woodland ??= createFlightWoodland(GE, root, lighting, assets, flight.woodland.region);
+        woodland.update(flight.woodland, [x - materialOrigin[0], eye?.position.y ?? player.y, z - materialOrigin[1]], high, replaced);
+      }
       const distance = s => Math.hypot(s.centerX - x, s.centerZ - z, s.height - player.y);
       const fieldsInRange = flight.islands ? world.landingSurfaces : world.landingSurfaces.filter(s => s.width > 6 && s.length > 110 &&
         s.name !== 'Carrier deck' && distance(s) < (high ? 9500 : 6800))
@@ -321,11 +328,12 @@ export function createFlightScenery(GE, root, lighting, assets, sourceFor) {
     diagnostics() {
       let mappedDetails = 0;
       for (const { node } of pages.values()) mappedDetails += node.count;
-      return { airfields: fields.size, mappedDetails, ...landscape?.diagnostics(),
+      return { airfields: fields.size, mappedDetails, ...landscape?.diagnostics(), ...woodland?.diagnostics(),
         ...(originalError && { original: { active: false, error: originalError } }) };
     },
     dispose() {
       landscape?.dispose();
+      woodland?.dispose();
       landscape = activeWorld = null;
       fields.forEach(removeField);
       pages.forEach(removePage);

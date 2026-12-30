@@ -126,6 +126,16 @@ buildings and authored landmarks, including the Golden Gate Bridge. The
 offline package has mapped streets around Seattle only; coarser terrain covers
 the lower 48, Alaska and Hawaii.
 
+**Realistic** World Flight and Atlas use a bundled 0.2° greenness estimate
+[derived](tools/WorldAtlas/landcover.py) from public-domain
+[Natural Earth I, land cover without relief](https://naturalearth.s3.amazonaws.com/10m_raster/NE1_LR_LC.zip).
+It guides terrain colours even with Atlas `base.zip` alone. Denser woodland
+and neighbourhoods depend on regional terrain and street coverage. Where
+available, mapped roads and building outlines come from the scenery ZIPs.
+Extra trees, homes, driveways and paved yards are visual additions, not
+surveyed features, new routes or collision surfaces. Existing ZIPs work
+unchanged; no new pack or live map service is needed.
+
 The default F/A-18 has a Mach 1.8 game speed limit. The F-14, F-15 and SR-71
 Blackbird have distinct silhouettes and flight tuning. Change aircraft in the
 **Garage** before launch; it stays selected when you change departures. For
@@ -655,9 +665,11 @@ relative vertices, linework and ground programs, with authored aircraft/cockpit,
 lighting, water and runway paint. It does not substitute Modern flight or an
 authored rectangular bay for original dynamics/terrain.
 
-In Original flight, **Realistic** adds authored coastal scenery, vegetation,
-airport services and detailed landmarks using the existing package. These
-visuals do not change the disk-derived landing surfaces or collision data.
+In Amiga Interceptor, **Realistic** adds authored coastal scenery, vegetation
+and detailed landmarks using the existing package. The shared Outdoor engine
+renders the five moving apron service cars and walking ground crew with
+detailed vehicle and figure models. These visuals do not change the
+disk-derived landing surfaces or collision data.
 **Polygonal** is unchanged. With Original enabled on the test host, set
 `STUNT_REQUIRE_ORIGINAL_FLIGHT=1` for `node tests/browser/realistic-fleet.mjs`
 to require Original in a full run. Add `EVIDENCE_SCENARIOS=original` to test
