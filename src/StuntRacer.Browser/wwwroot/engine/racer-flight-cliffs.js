@@ -3,7 +3,7 @@ import { clamp, mix, random } from './math.js';
 const { cos, floor, hypot, max, min, PI, sin } = Math;
 const smooth = t => t * t * (3 - 2 * t);
 
-function erosion(rng) {
+export function erosion(rng) {
   const samples = Float32Array.from({ length: 4096 }, () => rng() * 2 - 1);
   const at = (x, z) => samples[(z & 63) * 64 + (x & 63)];
   return (x, z) => {
@@ -39,7 +39,7 @@ export function carveCliffs(GE, island, base, mesa, walls, stones, scrub) {
   rim.push({ ...rim[0], run });
 
   const ink = new GE.Color(), shale = new GE.Color(0x514c49), chalk = new GE.Color(0xd3b999);
-  const brush = new GE.Color(0x475937), scree = new GE.Color(0x796d59), iron = new GE.Color(0x995d3d);
+  const brush = new GE.Color(0x354e30), scree = new GE.Color(0x796d59), iron = new GE.Color(0x995d3d);
   const below = [];
   walls.grid(rim.length - 1, rows, (u, v, i, j) => {
     const { x, z, nx, nz, tilt, fan, radius, run } = rim[j];
@@ -73,16 +73,19 @@ export function carveCliffs(GE, island, base, mesa, walls, stones, scrub) {
       .lerp(iron, max(0, .42 * fold - .15 * block)).lerp(scree, talus).lerp(brush, soil)
       .multiplyScalar(.82 + .24 * slope + .24 * grain + .17 * split - .31 * talus ** 4);
 
-    if (mesa && prev && (seat > .18 || lip > .4)) {
+    if (prev && (seat > .18 || lip > .4) && (mesa || v > .49)) {
       // Use a point on a shared triangle edge, not the nominal bed height.
       const t = .25 + .5 * rng(), r = mix(d, prev.d, t);
       const a = x + nx * r, b = z + nz * r, h = mix(y, prev.y, t);
-      if (rng() < .74 * soil ** 2) {
-        const size = 2 + (2 + 5 * soil) * rng();
-        const w = size * (.57 + .5 * rng());
-        scrub.add(a, h - .22 * size, b, w, size, w * .78, rng() < .5 ? 0xc6dca0 : 0xe7ddaf, rng() * PI);
+      if (rng() < (mesa ? .66 : .53) * soil ** 2) {
+        // Wind-stunted scrub clings to the face. Small trees gather on
+        // the wetter shelves and spill over the rim in taller groups.
+        const grove = clamp(.48 + noise(x / 58, z / 53 + 5) + .32 * seat, 0, 1);
+        const size = 2 + (2 + 4 * soil + 8 * grove * v) * rng();
+        const w = size * (.51 + .47 * rng());
+        scrub.add(a, h - .22 * size, b, w, size, w * .78, grove > .62 ? 0xb8dbb1 : 0xeee4a5, rng() * PI);
         ink.multiplyScalar(.66);
-      } else if (rng() < (.038 + .18 * talus) * seat) {
+      } else if (mesa && rng() < (.038 + .18 * talus) * seat) {
         const w = min(height - h, (1.1 + 3.7 * rng()) * (.7 + talus));
         stones.add(a, h, b, w, w * (.29 + .35 * rng()), w * .58,
           rng() < .5 ? 0x736b5b : 0x958368, Math.atan2(nx, -nz) + rng() - .5, .36 * block);

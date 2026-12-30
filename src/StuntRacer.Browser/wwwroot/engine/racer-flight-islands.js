@@ -1,5 +1,5 @@
-import { clamp, mix, random } from './math.js';
-import { carveCliffs } from './racer-flight-cliffs.js';
+import { clamp, random } from './math.js';
+import { carveCliffs, erosion } from './racer-flight-cliffs.js';
 import { dressDistrict } from './racer-flight-districts.js';
 
 const { abs, cos, min, max, sin, PI } = Math;
@@ -40,11 +40,11 @@ function sheet(GE, parent, name, material, translucent = false) {
 function instances(GE, parent, name, geometry, material) {
   const items = [], size = new GE.Vector3(), tint = new GE.Color();
   return {
-    add(x, y, z, w, h, d, color, angle = 0, slope = 0) {
+    add(x, y, z, w, h, d, color, angle = 0, slope = 0, gain = 1) {
       const matrix = new GE.Matrix4().makeRotationY(angle);
       if (slope) matrix.multiply(new GE.Matrix4().makeRotationZ(slope));
       matrix.scale(size.set(w, h, d)).setPosition(x, y, -z);
-      items.push({ matrix, color });
+      items.push({ matrix, color, gain });
     },
     finish() {
       if (!items.length) return;
@@ -52,7 +52,7 @@ function instances(GE, parent, name, geometry, material) {
       mesh.name = `Flight / ${name}`;
       for (const [i, item] of items.entries()) {
         mesh.setMatrixAt(i, item.matrix);
-        mesh.setColorAt(i, tint.setHex(item.color));
+        mesh.setColorAt(i, tint.setHex(item.color).multiplyScalar(item.gain));
       }
       mesh.receiveShadow = true;
       mesh.computeBoundingSphere();
@@ -67,22 +67,26 @@ function pasture(GE, group, island, material, mesa) {
   const grain = clamp(min(width, length) / 56, 5, 36);
   const columns = Math.ceil(width / grain), rows = Math.ceil(length / grain);
   const ground = sheet(GE, group, 'coastal meadow', material);
-  const ink = new GE.Color(), scrub = new GE.Color(0x577044), hay = new GE.Color(0xa09860);
+  const noise = erosion(random(971 + island.centerX * 3 - island.centerZ));
+  const ink = new GE.Color(), scrub = new GE.Color(0x708d4b), hay = new GE.Color(0xb5a569);
   const cliff = new GE.Color(mesa ? 0x967452 : 0xc0ae83), brush = new GE.Color(0x314d38);
   ground.grid(columns, rows, (u, v) => {
     const x = (u - .5) * width, z = (v - .5) * length;
     const a = .87 * x + .49 * z + 13 * cos(.026 * x - .053 * z);
     const b = .87 * z - .49 * x + 17 * sin(.035 * x + .014 * z);
-    const patch = .51 + .21 * sin(.019 * a) + .17 * sin(.016 * b) + .12 * cos(.041 * x - .024 * z);
-    const dry = clamp(.39 + .29 * sin(a * .0074) + .28 * cos(.0099 * b) + .4 * (patch - .5), 0, 1);
-    ink.setHex(0x324e40).lerp(scrub, patch).lerp(hay, dry ** 1.5);
+    const basin = noise(a / 347, b / 298);
+    const bank = noise(a / 93 + basin, b / 61);
+    const speck = noise(x / 28, z / 24);
+    const patch = clamp(.58 + .31 * bank + .21 * speck, 0, 1);
+    const dry = clamp(.29 + .49 * basin + .27 * bank + .16 * speck, 0, 1);
+    ink.setHex(0x30533b).lerp(scrub, patch).lerp(hay, dry ** 1.5);
     const border = min(width / 2 - abs(x), length / 2 - abs(z));
     const dune = grain * (2.8 + 1.2 * cos(a * .02) + .7 * sin(.06 * b) + patch);
     const strand = clamp(.6 + .34 * sin(.031 * b) + .24 * cos(.035 * a), 0, 1);
     ink.lerp(brush, clamp(1 - border / (2 * dune), 0, 1));
     ink.lerp(cliff, clamp(1 - border / dune, 0, 1) * strand).multiplyScalar(.88 + patch * .29);
     // Never raise, dome or bevel a landing surface. Only the albedo varies.
-    return [x, height, z, a / 37, b / 37, ink];
+    return [x, height, z, (a + 4 * bank) / 19, (b + 3 * speck) / 19, ink];
   });
   const colors = ground.finish().geometry.attributes.color.array, unshaded = colors.slice();
   // Keep the strongest local contact, not a compound shadow for every
@@ -100,9 +104,9 @@ function pasture(GE, group, island, material, mesa) {
   };
 }
 
-function coast(GE, group, island, base, mesa, m, stones, rng, foliage) {
+function coast(GE, group, island, base, kind, m, stones, rng, foliage) {
   const { width, length, height } = island, relief = height - base;
-  const steep = mesa || relief >= 24;
+  const mesa = kind === 'mesa', steep = mesa || relief >= 24;
   const walls = sheet(GE, group, 'rock strata', steep ? m.cliff : m.rock);
   if (steep) {
     const scrub = instances(GE, group, 'cliff scrub', foliage.crown, foliage.leaves);
@@ -118,6 +122,7 @@ function coast(GE, group, island, base, mesa, m, stones, rng, foliage) {
   const ink = new GE.Color(), lichen = new GE.Color(0x505736);
   for (const side of sides) for (const north of [false, true]) {
     const span = north ? width : length, edge = (north ? length : width) / 2;
+    const harbor = kind === 'bay' && side < 0 && north;
     const count = Math.ceil(span / (steep ? 13 : 18));
     const at = (u, d) => north ? [(u - .5) * (span + 2 * d), side * (edge + d)] :
       [side * (edge + d), (u - .5) * (span + 2 * d)];
@@ -143,10 +148,11 @@ function coast(GE, group, island, base, mesa, m, stones, rng, foliage) {
       const [t, color, opacity] = wash[i], a = span * u;
       const { fade, furrow } = ribs[j];
       const swell = .49 * sin(.009 * a + phase) + .17 * cos(.027 * a) + .06 * furrow;
-      const reach = (width > 1800 ? 193 : 83) * (1 + fade * swell);
+      const shelter = harbor ? clamp((1080 - abs(a - width / 2)) / 90, 0, 1) : 0;
+      const reach = (width > 1800 ? 193 : 83) * (1 + fade * swell) * (1 - .89 * shelter);
       const [x, z] = at(u, .67 * ledge + t * reach);
       const foam = i === 5 ? clamp(.24 + .42 * cos(.052 * a + phase) + .21 * furrow, .04, .59) : 1;
-      return [x, base + .035, z, u, v, ink.setHex(color), opacity * foam * (.66 + .34 * rng())];
+      return [x, base + .035, z, u, v, ink.setHex(color), opacity * foam * (.66 + .34 * rng()) * (1 - .73 * shelter)];
     });
     for (let i = 0; i < count; i += 4) {
       const u = min(1, (i + rng()) / count);
@@ -159,6 +165,7 @@ function coast(GE, group, island, base, mesa, m, stones, rng, foliage) {
         const h = min(relief * .42, r * (.34 + rng() * .56));
         const reach = steep ? 44 : 14 + spur * 67;
         const [x, z] = at(u + (rng() - .5) * 2.9 / count, ledge + k / n * reach * (.44 + .56 * spur));
+        if (harbor && abs(x) < 1050) continue;
         stones.add(x, base + .05 * h, z, r, h, r * .68, rng() < .5 ? 0x746d5e : 0x484b46, rng() * PI);
       }
     }
@@ -172,6 +179,7 @@ function hipRoof(GE) {
   g.setAttribute('position', new GE.Float32BufferAttribute([
     -.5, 0, .5, .5, 0, .5, .5, 0, -.5, -.5, 0, -.5, -.31, 1, 0, .31, 1, 0,
   ], 3));
+  g.setAttribute('uv', new GE.Float32BufferAttribute([0, 0, 2, 0, 2, 1, 0, 1, .38, .5, 1.62, .5], 2));
   g.setIndex([0, 1, 4, 1, 5, 4, 1, 2, 5, 2, 3, 5, 3, 4, 5, 3, 0, 4, 3, 2, 1, 3, 1, 0]);
   g.computeVertexNormals();
   return g;
@@ -179,7 +187,7 @@ function hipRoof(GE) {
 
 // Six overlapping sprays use Outdoor's cutout pine atlas. The upper two
 // tilt across the trunk so the silhouette also holds up from overhead.
-function windbreakCrown(GE) {
+export function windbreakCrown(GE) {
   const position = [], normal = [], uv = [], color = [], index = [];
   for (let i = 0; i < 6; i++) {
     const a = i * 2.4, top = i >= 4;
@@ -213,17 +221,87 @@ function inside(rect, x, z, margin, apron = 0, extension = margin) {
     abs(a * s + b * c) < rect.length / 2 + extension;
 }
 
-function grove(GE, group, island, world, kind, sites, plan, m, foliage, rng, shade) {
+function shuffle(items, rng) {
+  for (let i = items.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [items[i], items[j]] = [items[j], items[i]];
+  }
+  return items;
+}
+
+function groundPlan(GE, island, world, mesa, shadows) {
+  const { width, length, height, heading, centerX, centerZ } = island;
+  const c = cos(heading), s = sin(heading), tint = new GE.Color(0x10202b);
+  const higher = world.islands.filter(other => other.height > height);
+  const local = (x, z) => [(x - centerX) * c - (z - centerZ) * s, (x - centerX) * s + (z - centerZ) * c];
+  function open(x, z, radius, grass) {
+    if (min(width / 2 - abs(x), length / 2 - abs(z)) < radius || mesa && Math.hypot(x, z) < 52 + radius) return false;
+    const px = centerX + c * x + s * z, pz = centerZ - s * x + c * z;
+    for (const field of world.landingSurfaces) {
+      // The taxiway and hangars are to starboard in the runway frame.
+      if (inside(field, px, pz, radius + (grass ? 14 : 86), grass ? 202 : 130, 215 + radius) ||
+          !grass && inside(field, px, pz, 72 + radius, 0, 480 + radius)) return false;
+    }
+    return !higher.some(other => inside(other, px, pz, 52 + radius));
+  }
+
+  // Sweep the roof over its footprint along Outdoor's daylight vector.
+  // The real shadow camera only covers the immediate aircraft.
+  function cast(x, z, w, d, h, angle = 0) {
+    const ray = heading - angle;
+    const dx = h * (.72 * cos(ray) - .506667 * sin(ray)), dz = h * (.72 * sin(ray) + .506667 * cos(ray));
+    const u = Math.sign(dx) * w / 2, v = Math.sign(dz) * d / 2;
+    const outline = [[-u, -v], [u, -v], [-u, v], [u + dx, -v + dz], [-u + dx, v + dz], [u + dx, v + dz]];
+    shadows.grid(1, 2, (a, b, i, j) => {
+      const [p, q] = outline[2 * i + j];
+      const ax = clamp(x + p * cos(angle) - q * sin(angle), -width / 2, width / 2);
+      const az = clamp(z + p * sin(angle) + q * cos(angle), -length / 2, length / 2);
+      return [ax, height + .068, az, a, b, tint, .55 - .12 * b];
+    });
+  }
+  for (const other of higher) if (inside(island, other.centerX, other.centerZ, 0))
+    cast(...local(other.centerX, other.centerZ), other.width, other.length, other.height - height, heading - other.heading);
+  return { open, cast, local };
+}
+
+function grove(GE, group, island, world, kind, plan, m, foliage, rng, shade) {
   const { width, length, height, heading, centerX, centerZ } = island;
   const c = cos(heading), s = sin(heading), tall = [], shadowOrder = [];
-  const { crown, trunk, leaves, nursery, shadeDisc } = foliage;
+  const { crown, trunk, leaves, wood, nursery, shadeDisc, grass } = foliage;
   const canopy = instances(GE, group, 'windbreaks', crown, leaves);
-  const stems = instances(GE, group, 'windbreak trunks', trunk, m.timber);
+  const stems = instances(GE, group, 'windbreak trunks', trunk, wood);
   const shadows = instances(GE, group, 'canopy shade', shadeDisc, m.surf);
-  const runs = world.landingSurfaces, higher = world.islands.filter(other => other.height > height);
-  const green = [0xadcfc2, 0xd5edd1, 0xffefb9, 0xb3e2cd, 0xfff7c2, 0xe6e9c1];
-  const { trees, corridors, occupied } = plan;
+  const bushes = instances(GE, group, 'woodland edge', crown, leaves);
+  const green = [0xadcfc2, 0xd5edd1, 0xf1edcb, 0xb3e2cd, 0xf8f4cd, 0xe6e9c1];
+  const { trees, clear, local, corridors } = plan;
   const mesa = kind === 'mesa';
+  const cells = new Map(), roots = new Map();
+  function drift(x, z, size) {
+    if (!clear(x, z, 5, 5, true)) return;
+    const key = `${Math.floor(x / 320)}/${Math.floor(z / 320)}`;
+    if (!cells.has(key)) cells.set(key, instances(GE, group, 'meadow grass', grass, m.grass));
+    const layer = cells.get(key), gold = rng() < .39;
+    for (let j = 0; j < 8; j++) {
+      const w = 1.6 + 2.2 * rng(), h = size * (.7 + .65 * rng());
+      layer.add(x + 5 * rng() - 2.5, height, z + 5 * rng() - 2.5, w, h, w,
+        gold ? 0xffdf80 : 0xc6eabd, PI * rng(), 0, gold ? 1.8 : 1.24);
+    }
+  }
+  if (!mesa) for (const field of world.landingSurfaces) {
+    if (field.height !== height) continue;
+    for (let t = -field.length / 2 + 30; t < field.length / 2 - 30; t += 3 + 5 * rng()) {
+      const u = -field.width / 2 - 20 - 29 * rng();
+      drift(...local(field.centerX + u * cos(field.heading) + t * sin(field.heading),
+        field.centerZ - u * sin(field.heading) + t * cos(field.heading)), 1.2);
+    }
+  }
+  for (const { x, z, nx, nz, w, d, edge } of corridors) {
+    const half = Math.hypot(w - edge, d - edge);
+    for (let t = 7 - half; t < half; t += 23 + 41 * rng()) {
+      const offset = (rng() < .5 ? 1 : -1) * (edge + 7 + 4 * rng());
+      drift(x + nx * offset - nz * t, z + nz * offset + nx * t, 1.4 + .88 * rng());
+    }
+  }
   const clumps = mesa ? 0 : clamp(Math.ceil(width * length / 114000), 7, 53);
   const radius = clamp(min(width, length) * .1, 19, 99);
   for (let i = 0; i < clumps; i++) {
@@ -235,61 +313,95 @@ function grove(GE, group, island, world, kind, sites, plan, m, foliage, rng, sha
       trees.push([x, z, 15 + rng() * 14 - 6 * r / radius]);
     }
   }
-  // Balanced shortens the buffers. Mix the stands first so no whole
-  // shelterbelt or neighbourhood disappears on a quality change.
-  for (let i = trees.length - 1; i > 0; i--) {
-    const j = Math.floor(rng() * (i + 1));
-    [trees[i], trees[j]] = [trees[j], trees[i]];
-  }
-  const limit = kind === 'bay' || kind === 'duel' ? 52 : 28;
-  for (const [x, z, h] of trees) {
+  const [limit, inland, specimens] = {
+    bay: [8950, 4420, 83], duel: [5660, 3010, 63], strip: [2420, 2420, 45],
+    mesa: [235, 235, 9], key: [1030, 1030, 11],
+  }[kind];
+  let distant = 0;
+  for (const [x, z, h, habit] of shuffle(trees, rng)) {
+    if (tall.length + shadowOrder.length === limit) break;
+    const near = kind === 'bay' ? z < -1510 && abs(x) < 1210 : kind !== 'duel' || z < -243 && abs(x) < 834;
+    if (!near && distant >= inland) continue;
+    const pine = habit === 'pine' || !habit && rng() < .38, slim = habit === 'cypress';
+    const w = h * (slim ? .135 + .068 * rng() : pine ? .43 + .17 * rng() : .42 + .24 * rng());
+    const focus = kind === 'bay' ? z < -1940 && abs(x) < 675 : kind === 'duel' ? z < -733 && abs(x) < 542 :
+      kind !== 'strip' || x > -60 && x < 460 && z > 70;
+    const specimen = focus && nursery && !slim && h > 13 && tall.length < specimens && rng() < .28;
+    if (!clear(x, z, specimen ? h * .84 : w * 1.12)) continue;
+    // Minimum separation is smaller for cypress rows than for old pines.
+    const key = Math.floor(x / 16) * 1024 + Math.floor(z / 16);
+    const spacing = min(7.5, w * .55);
+    let crowded = false;
+    for (let a = -1; a <= 1 && !crowded; a++) for (let b = -1; b <= 1; b++) {
+      const cell = roots.get(key + a * 1024 + b);
+      if (cell?.some(p => (p.x - x) ** 2 + (p.z - z) ** 2 < (spacing + p.spacing) ** 2)) {
+        crowded = true;
+        break;
+      }
+    }
+    if (crowded) continue;
+    if (!roots.has(key)) roots.set(key, []);
+    roots.get(key).push({ x, z, spacing });
+    if (!near) distant++;
     const edge = min(width / 2 - abs(x), length / 2 - abs(z));
-    if (edge < h * .4 || mesa && Math.hypot(x, z) < 57) continue;
-    const px = centerX + c * x + s * z, pz = centerZ - s * x + c * z;
-    if (runs.some(field => inside(field, px, pz, 86, 130, 215)) ||
-        higher.some(other => inside(other, px, pz, 37)) ||
-        sites.some(p => abs(p.x - x) < p.width / 2 + 14 && abs(p.z - z) < p.width / 2 + 14) ||
-        occupied.some(([a, b, w, d]) => abs(a - x) < w && abs(b - z) < d)) continue;
-    if (corridors.some(p => {
-      const a = x - p.x, b = z - p.z;
-      const t = clamp((a * p.dx + b * p.dz) / (p.dx * p.dx + p.dz * p.dz), 0, 1);
-      return (a - t * p.dx) ** 2 + (b - t * p.dz) ** 2 < (p.edge + 3) ** 2;
-    })) continue;
-    shade(x, z, h * 1.04);
-    const a = rng() * PI * 2, w = h * (.32 + .25 * rng());
-    if (nursery && tall.length < limit && rng() < .2) tall.push({ x, z, h, w, edge });
-    else {
-      canopy.add(x, height, z, w, h, w * .88, green[Math.floor(rng() * green.length)], a);
-      stems.add(x, height - .1, z, h * .028, h * .68, h * .028, 0x674c39, a);
-      shadowOrder.push({ x, z, h, w, edge });
+    shade(x, z, w * 2.35);
+    (specimen ? tall : shadowOrder).push({ x, z, h, w, edge, pine, slim, near });
+  }
+  // Mix the accepted stands again after applying the inland cap. A
+  // shorter Balanced prefix must not thin the coast first.
+  for (const { x, z, h, w, pine, slim, near } of shuffle(shadowOrder, rng)) {
+    const a = rng() * PI * 2, rise = pine ? .34 + .19 * rng() : slim ? 0 : .11 * rng();
+    const tint = slim ? 0x94bcc0 : green[Math.floor(rng() * green.length)];
+    canopy.add(x, height + h * rise, z, w, h * (1 - rise), w * .88, tint, a, 0, .96 + .45 * rng());
+    stems.add(x, height - .1, z, h * .022, h * (pine ? .82 : .68), h * .022, 0xecd6bc, a);
+    if (rng() < (near ? .64 : .2)) {
+      const u = x + cos(a) * w, v = z + sin(a) * w;
+      if (!clear(u, v, 6)) continue;
+      const r = 2.4 + 3 * rng(), size = 2.2 + 4 * rng();
+      bushes.add(u, height - .2 * size, v, r, size, r * .77, rng() < .57 ? 0xc6d99a : 0xffde8f, a, 0, 1.37);
+      if (rng() < .53) drift(u + 4 * cos(a), v + 4 * sin(a), size * .49);
     }
   }
   // Nursery pines survive every quality change. Put their shade first,
   // then match the exact prefix of paired far crowns and trunks.
+  const dir = Math.atan2(.506667, .72) + heading;
   for (const { x, z, h, w, edge } of tall.concat(shadowOrder)) {
-    const dir = .61 + heading, radius = min(edge, h * 1.22);
-    shadows.add(x + cos(dir) * radius * .36, height + .036, z + sin(dir) * radius * .36,
+    const radius = min(edge, h * 1.22);
+    shadows.add(x + cos(dir) * radius * .36, height + .061, z + sin(dir) * radius * .36,
       radius * .64, 1, min(radius * .54, w * 1.3), 0x192a29, dir);
   }
   if (tall.length) {
     const { trunks, branches, crowns, plant } = nursery(tall.length);
-    for (const { x, z, h } of tall) plant(x, height, -z, h, h * .38, h * .023, rng() < .56);
+    for (const { x, z, h, pine } of tall) plant(x, height, -z, h, h * (pine ? .6 : .36), h * (pine ? .018 : .026), pine);
     for (const mesh of [trunks, branches, crowns]) {
       mesh.name = 'Flight / coastal pines';
       mesh.receiveShadow = true;
       group.add(mesh);
     }
   }
-  return { mesh: canopy.finish(), stems: stems.finish(), shade: shadows.finish(), trees: tall.length };
+  const fringe = [];
+  for (const layer of cells.values()) {
+    const mesh = layer.finish(), { center, radius } = mesh.boundingSphere;
+    fringe.push({ mesh, radius, x: centerX + c * center.x - s * center.z, z: centerZ - s * center.x - c * center.z });
+  }
+  return { mesh: canopy.finish(), stems: stems.finish(), shade: shadows.finish(), trees: tall.length, scrub: bushes.finish(), fringe };
 }
 
 export function buildFlightIslands(GE, world, lots, assets) {
   const group = new GE.Group(), stands = [], rng = random(20993);
   group.name = 'Flight / authored islands';
   const solid = options => new GE.MeshStandardMaterial({ roughness: .89, ...options });
+  const { geometry: grass, map } = GE.sward(false);
+  // Both faces of a sward fan share the upward normals of its blades.
+  const blades = Array.from(grass.index.array);
+  grass.setIndex([...blades, ...blades.reverse()]);
   const m = {
     turf: solid({ vertexColors: true, map: assets?.grass ?? null,
       color: assets?.grass ? new GE.Color(3.43, 3.29, 10.8) : 0xffffff }),
+    grass: solid({ vertexColors: true, map, alphaTest: .24, alphaToCoverage: true }),
+    roof: solid({ flatShading: true, map: assets?.brick ?? null,
+      color: assets?.brick ? new GE.Color(1.44, 1.58, 1.68) : 0xffffff }),
+    marine: solid({ vertexColors: true, side: GE.DoubleSide, roughness: .51 }),
     rock: solid({ vertexColors: true, map: assets?.gravel ?? null, side: GE.DoubleSide, flatShading: true }),
     cliff: solid({ vertexColors: true, map: assets?.gravel ?? null }),
     boulder: solid({ map: assets?.gravel ?? null, flatShading: true }),
@@ -312,8 +424,9 @@ export function buildFlightIslands(GE, world, lots, assets) {
   for (let i = 0; i < alpha.count; i++) alpha.setXYZW(i, 1, 1, 1, i ? 0 : .64);
   shadeDisc.setAttribute('color', alpha);
   const crown = windbreakCrown(GE), trunk = new GE.CylinderGeometry(.47, 1, 1, 3, 1, true).translate(0, .5, 0);
+  trunk.setAttribute('color', new GE.Float32BufferAttribute(new Float32Array(trunk.attributes.position.count * 3).fill(1), 3));
   const nursery = assets?.wood && assets?.leaves && GE.nursery(false, assets.wood, assets.leaves);
-  const foliage = { crown, trunk, nursery, shadeDisc, leaves: assets?.leaves ?? m.timber };
+  const foliage = { crown, trunk, nursery, shadeDisc, grass, leaves: assets?.leaves ?? m.timber, wood: assets?.wood ?? m.timber };
   for (const island of world.islands) {
     const parent = new GE.Group();
     parent.position.set(island.centerX, 0, -island.centerZ);
@@ -329,44 +442,62 @@ export function buildFlightIslands(GE, world, lots, assets) {
     const stock = {
       stones: instances(GE, parent, 'shore rocks', rock, m.boulder),
       houses: instances(GE, parent, 'harbor town', cube, m.stone),
-      roofs: instances(GE, parent, 'hipped roofs', roof, m.stone),
+      roofs: instances(GE, parent, 'hipped roofs', roof, m.roof),
       glass: instances(GE, parent, 'ribbon windows', cube, m.glass),
       drums: instances(GE, parent, 'silos and lanterns', drum, m.stone),
       lanes: sheet(GE, parent, 'island lanes', m.road),
       crops: sheet(GE, parent, 'cultivated fields', m.turf),
+      shadows: sheet(GE, parent, 'district shadows', m.surf, true),
+      marine: sheet(GE, parent, 'marina hulls and sails', m.marine),
+      facades: sheet(GE, parent, 'village windows and doors', m.marine),
+      wash: sheet(GE, parent, 'waterline shade', m.surf, true),
     };
     const shade = pasture(GE, parent, island, m.turf, mesa);
-    coast(GE, parent, island, base, mesa, m, stock.stones, rng, foliage);
-    const sites = lots.filter(lot => lot.island === island).map(lot =>
-      ({ ...lot, x: lot.x - island.centerX, z: lot.z - island.centerZ }));
-    const plan = dressDistrict(GE, island, sites, kind, { ...stock, shade, sea: world.seaHeight }, rng);
+    coast(GE, parent, island, base, kind, m, stock.stones, rng, foliage);
+    const ground = groundPlan(GE, island, world, mesa, stock.shadows);
+    const sites = lots.filter(lot => lot.island === island).map(lot => {
+      const [x, z] = ground.local(lot.x, lot.z);
+      return { ...lot, x, z };
+    });
+    const plan = dressDistrict(GE, island, sites, kind, { ...stock, ...ground, shade, sea: world.seaHeight }, rng);
     for (const layer of Object.values(stock)) layer.finish();
-    stands.push(grove(GE, parent, island, world, kind, sites, plan, m, foliage, rng, shade));
+    stands.push(grove(GE, parent, island, world, kind, { ...plan, local: ground.local }, m, foliage, rng, shade));
   }
   let trees = 0, disposed = false;
   return {
     group,
-    setQuality(high) {
+    setQuality(high, x = 0, z = -4000) {
+      if (disposed) return;
       trees = 0;
-      for (const { mesh, stems, shade, trees: pines } of stands) {
-        if (mesh) stems.count = mesh.count = Math.ceil(mesh.instanceMatrix.count * (high ? 1 : .69));
+      for (const { mesh, stems, shade, trees: pines, scrub, fringe } of stands) {
+        if (mesh) stems.count = mesh.count = Math.ceil(mesh.instanceMatrix.count * (high ? 1 : .58));
+        if (scrub) scrub.count = Math.ceil(scrub.instanceMatrix.count * (high ? 1 : .41));
         if (shade) shade.count = pines + (mesh?.count ?? 0);
         trees += pines + (mesh?.count ?? 0);
+        for (const cell of fringe) {
+          const distance = Math.hypot(cell.x - x, cell.z - z) - cell.radius;
+          const coverage = clamp(1.5 - distance / (high ? 221 : 119), 0, 1);
+          cell.mesh.count = Math.round(cell.mesh.instanceMatrix.count * coverage * (high ? 1 : .49));
+          cell.mesh.visible = cell.mesh.count > 0;
+        }
       }
     },
     diagnostics() { return { islands: world.islands.length, trees, townSites: lots.length }; },
     dispose() {
       if (disposed) return;
       disposed = true;
+      trees = 0;
       group.removeFromParent();
-      const geometry = new Set([cube, crown, trunk, rock, roof, drum, shadeDisc]);
+      const geometry = new Set([cube, crown, trunk, rock, roof, drum, shadeDisc, grass]);
       group.traverse(node => {
         if (node.isInstancedMesh) node.dispose();
         if (node.geometry) geometry.add(node.geometry);
       });
       for (const g of geometry) g.dispose();
       for (const material of Object.values(m)) material.dispose();
-      response.dispose(); weather.dispose();
+      response.dispose(); weather.dispose(); map.dispose();
+      group.clear();
+      stands.length = 0;
     },
   };
 }
