@@ -1,4 +1,5 @@
 import { airframes } from '../flight-airframes.js';
+import { createFlightActivity } from './racer-flight-activity.js';
 import { buildAircraft, buildFlightGear } from './racer-flight-aircraft.js';
 import { buildFlightCockpit, flightInstruments } from './racer-flight-cockpit.js';
 import { buildRangeTarget, createFlightScenery } from './racer-flight-scenery.js';
@@ -50,7 +51,7 @@ export function createRacerFlight(GE, { studio, root = studio.root, high = studi
   branch.visible = false;
   branch.add(body);
   root.add(branch);
-  let kit, aircraft, cockpit, reading, scenery, flight, disposed = false;
+  let kit, aircraft, cockpit, reading, scenery, activity, flight, disposed = false;
 
   function releasePlane() {
     if (!aircraft) return;
@@ -115,6 +116,11 @@ export function createRacerFlight(GE, { studio, root = studio.root, high = studi
       replaced.clear();
       branch.visible = false;
       flight = reading = null;
+      const onApron = eye && (frame?.flight?.serviceCars?.length || frame?.flight?.groundCrew?.length);
+      if (activity && (!onApron || activity.world !== frame.world)) {
+        activity.dispose();
+        activity = null;
+      }
       if (disposed || !frame?.player || !frame.flight?.body?.model || !Object.hasOwn(airframes, frame.flight.id)) return;
       flight = frame.flight;
       kit ??= workshop(GE, high);
@@ -137,7 +143,11 @@ export function createRacerFlight(GE, { studio, root = studio.root, high = studi
       if (flight.flame) replaced.add(flight.flame);
       place(aircraft.gear, flight.gear);
       updateTraffic();
-      const original = scenery.update(frame, eye, high);
+      if (onApron) {
+        activity ??= createFlightActivity(GE, { studio, root: branch, high, lighting, assets, world: frame.world });
+        activity.update(frame, eye, replaced);
+      }
+      const original = scenery.update(frame, eye, high, replaced);
       if (original) {
         // The native ground draw owns the water polygons, landing pads and paint.
         replaced.add(original.base);
@@ -155,12 +165,14 @@ export function createRacerFlight(GE, { studio, root = studio.root, high = studi
         view: flight?.view ?? null, gear: reading?.gear ?? Boolean(flight?.gear),
         afterburner: reading?.afterburner ?? Boolean(flight?.flame),
         instruments: reading, replacedDraws: replaced.size, traffic: flight?.traffic.length ?? 0,
+        serviceCars: 0, servicePending: false, serviceError: null, groundCrew: 0, ...activity?.stats,
         targets: flight?.targets?.length ?? 0, ...scenery?.diagnostics() };
     },
     setQuality(nextHigh) {
       if (high === nextHigh || disposed) return;
       high = nextHigh;
       kit?.setQuality(high);
+      activity?.setQuality(high);
     },
     dispose() {
       if (disposed) return;
@@ -169,6 +181,7 @@ export function createRacerFlight(GE, { studio, root = studio.root, high = studi
       branch.removeFromParent();
       replaced.clear();
       releasePlane();
+      activity?.dispose();
       scenery?.dispose();
       for (const model of targets.values()) model.traverse(node => node.geometry?.dispose());
       targets.clear();
@@ -176,7 +189,7 @@ export function createRacerFlight(GE, { studio, root = studio.root, high = studi
       kit?.dispose();
       branch.clear();
       body.clear();
-      flight = reading = kit = cockpit = scenery = null;
+      flight = reading = kit = cockpit = scenery = activity = null;
     },
   };
 }

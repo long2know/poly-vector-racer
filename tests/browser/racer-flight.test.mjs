@@ -23,7 +23,7 @@ const aircraft = { x: 0, y: 10.4, z: -1300, gearDown: true, afterburner: false,
 const state = (overrides, flight) => ({ phase: 'racing', flight: { time: 4.3, aircraft: { ...aircraft, ...overrides }, ...flight } });
 const near = (a, b) => assert.ok(Math.abs(a - b) < .0001, `${a} != ${b}`);
 
-function fixture(t) {
+function fixture(t, engine = GE) {
   const { studio } = GE.createStudio(true), root = studio.root;
   const assets = { sky: new GE.Texture(), horizon: new GE.Texture(), concrete: new GE.Texture(),
     grass: new GE.Texture(), gravel: new GE.Texture(), wood: new GE.MeshStandardMaterial(), leaves: new GE.MeshStandardMaterial() };
@@ -31,15 +31,15 @@ function fixture(t) {
   // Exercise Graphics' real compact as well as full-precision mesh layout.
   const graphics = { mesh: Graphics.prototype.mesh, releaseMesh: Graphics.prototype.releaseMesh, makeNativeCurrent() {},
     gl: new Proxy({}, { get: () => () => ({}) }), meshBytes: 0, meshes: new Set(), meshSources: new Map() };
-  const art = createRacerFlight(GE, { studio, assets, lighting, sourceFor: mesh => graphics.meshSources.get(mesh) });
+  const art = createRacerFlight(engine, { studio, assets, lighting, sourceFor: mesh => graphics.meshSources.get(mesh) });
   t.after(() => {
     art.dispose();
     lighting.dispose();
     for (const texture of Object.values(assets)) texture.dispose();
   });
-  function show(scene, snapshot, mode) {
+  function show(scene, snapshot, mode, eye) {
     const frame = scene.update(snapshot, .016, mode);
-    art.update(frame.outdoor);
+    art.update(frame.outdoor, eye);
     root.updateMatrixWorld(true);
     return frame;
   }
@@ -447,6 +447,151 @@ test('original traffic, training and duel replace their actual animated draws an
   assert.equal(borrowed, 0);
   source.dispose(); training.dispose(); duel.dispose();
   assert.equal(graphics.meshBytes, 0);
+});
+
+test('Outdoor places the live airport fleet across the whole apron, with rolling wheels and grounded crew', staged, async t => {
+  // Only painting the shared engine's atlas needs a DOM.
+  const brush = new Proxy({}, { get: (g, key) => g[key] ?? (() => brush) });
+  globalThis.document = { createElement: () => ({ getContext: () => brush }) };
+  t.after(() => { delete globalThis.document; });
+  const { art, graphics, root, show } = fixture(t), world = originalAirfield();
+  const scene = new FlightScene(graphics, world), [strip] = world.landingSurfaces;
+  const center = pointOn(strip, 80, -920);
+  const apron = { centerX: center.x, centerZ: center.z, width: 38, length: 260, heading: strip.heading, height: .035 };
+  const at = (x, z) => ({ ...pointOn(apron, x, z), y: apron.height, yaw: apron.heading, pitch: 0, roll: 0 });
+  const cars = [-120, -40, 45, 82, 120].map((z, i) =>
+    ({ ...at(-8, z), id: `service-${i}`, kind: 'service-car', phase: 0 }));
+  const people = Array.from({ length: 8 }, (_, i) =>
+    ({ ...at(16, i * 20 - 80), id: `crew-${i}`, kind: 'walker', phase: i }));
+  const eye = new GE.PerspectiveCamera(65, 16 / 9, .12, 30000);
+  function look(from, toward) {
+    eye.position.set(from.x, 8, -from.z);
+    eye.lookAt(toward.x, toward.y, -toward.z);
+    eye.updateMatrixWorld();
+  }
+  function update() {
+    return show(scene, state({}, { activity: { apron, actors: [...cars, ...people] } }), 'chase', eye);
+  }
+  look(at(0, -170), at(0, 0));
+  const loading = update();
+  assert.ok(art.diagnostics().servicePending);
+  assert.deepEqual(loading.draws.filter(draw => draw.mesh === scene.serviceCar),
+    loading.outdoor.flight.serviceCars.map(({ draw }) => draw));
+  for (const [i, { draw, actor }] of loading.outdoor.flight.serviceCars.entries()) {
+    assert.equal(actor, cars[i]);
+    assert.equal(art.replaces(draw), false, 'native fallback until the fleet is ready');
+    assert.deepEqual(draw.model, pose([actor.x, actor.y, actor.z], actor.yaw));
+  }
+  await new Promise(setImmediate);
+  const { outdoor: { flight }, draws } = update();
+  const info = art.diagnostics();
+  assert.equal(info.serviceError, null);
+  assert.equal(info.servicePending, false);
+  assert.equal(info.serviceCars, cars.length);
+  assert.equal(info.groundCrew, people.length);
+  assert.ok(draws.includes(scene.activityApron) && !art.replaces(scene.activityApron));
+  for (const { draws: group } of flight.groundCrew) {
+    assert.equal(group.length, 5);
+    assert.ok(group.every(d => draws.includes(d) && art.replaces(d)), 'body and all four limbs must retire together');
+  }
+  const footsteps = root.getObjectByName('Flight / ground crew').getObjectByName('Roma / passi');
+  const matrix = new GE.Matrix4(), shade = root.getObjectByName('Roma / sottoscocca');
+  footsteps.getMatrixAt(0, matrix);
+  assert.ok(matrix.elements[13] > apron.height && matrix.elements[13] < apron.height + .015,
+    'the scaled contact shadow must sit just above the apron');
+  assert.ok(Math.hypot(matrix.elements[12] - people[0].x, matrix.elements[14] + people[0].z) < .1);
+  const far = root.getObjectByName('Roma / hatch / distanza');
+  assert.equal(far.count, 5, 'the normal 50 m view and far end must both use Outdoor bodywork');
+  assert.ok(far.geometry.index.count / 3 > 1000, 'no box fallback at the normal chase distance');
+  assert.equal(shade.count, far.count);
+  far.geometry.computeBoundingBox();
+  for (const [i, { actor, draw }] of flight.serviceCars.entries()) {
+    assert.ok(draws.includes(draw) && art.replaces(draw) && !art.replaces({ ...draw }));
+    far.getMatrixAt(i, matrix);
+    const direction = new GE.Vector3(0, 0, -1).transformDirection(matrix);
+    near(direction.x, Math.sin(actor.yaw)); near(direction.z, -Math.cos(actor.yaw));
+    near(matrix.elements[12], actor.x); near(matrix.elements[14], -actor.z);
+    near(new GE.Vector3(0, far.geometry.boundingBox.min.y, 0).applyMatrix4(matrix).y, apron.height);
+    const scale = new GE.Vector3().setFromMatrixScale(matrix), model = GE.automobileSize.hatch;
+    near(scale.x * model.width, 1.94); near(scale.y * model.height, 1.525); near(scale.z * model.length, 3.8);
+    const paint = new GE.Color();
+    far.getColorAt(i, paint);
+    assert.ok(paint.r > paint.g && paint.g > paint.b * 5, 'keep the yellow service livery');
+    assert.equal(far.geometry.attributes.motor.getZ(i), 1, 'running lights');
+    shade.getMatrixAt(i, matrix);
+    near(matrix.elements[13], apron.height);
+    near(matrix.elements[12], actor.x); near(matrix.elements[14], -actor.z);
+  }
+  const motor = far.geometry.attributes.motor, start = [motor.getX(0), motor.getY(0)];
+  // The ambient pose advances between Original's ticks while flight.time stays fixed.
+  cars[0] = { ...cars[0], ...at(-8, -119.45), phase: .7 };
+  look(at(-8, -140), at(-8, 0));
+  update();
+  const close = root.getObjectByName('Roma / hatch'), { controls, motor: rolling } = close.geometry.attributes;
+  assert.equal(close.count, 1);
+  assert.equal(far.count, 4);
+  near(controls.getW(0), 5.5);
+  assert.ok(start[0] * rolling.getY(0) - start[1] * rolling.getX(0) < -.8, 'tyres must roll forwards');
+  const spin = rolling.getX(0);
+  update();
+  assert.equal(rolling.getX(0), spin, 'paused wheels must not spin');
+  look(at(0, -170), at(0, -220));
+  const away = update();
+  assert.equal(art.diagnostics().serviceCars, 0);
+  assert.ok(away.outdoor.flight.serviceCars.every(({ draw }) => !art.replaces(draw)), 'no suppression after culling');
+  let released = 0;
+  far.addEventListener('dispose', () => released++);
+  art.setQuality(false);
+  look(at(0, -170), at(0, 0));
+  assert.ok(update().outdoor.flight.serviceCars.every(({ draw }) => !art.replaces(draw)));
+  assert.equal(released, 1);
+  await new Promise(setImmediate);
+  update();
+  assert.equal(root.getObjectByName('Roma / hatch / distanza').count, 5);
+  assert.equal(art.diagnostics().serviceCars, 5);
+  scene.dispose();
+});
+
+test('stale, failed or retired airport builds never hide native cars or attach abandoned art', staged, async t => {
+  const loads = [], releases = [];
+  const { art, graphics, root, show } = fixture(t, { ...GE, buildOutdoorAutomobiles({ high }) {
+    return new Promise((resolve, reject) => loads.push({ high, resolve, reject }));
+  } });
+  const scene = new FlightScene(graphics, bay), eye = new GE.PerspectiveCamera();
+  const actor = { ...aircraft, id: 'service-0', kind: 'service-car', y: strip.height, phase: 0 };
+  const update = () => show(scene, state({}, { activity: { apron: strip, actors: [actor] } }), 'chase', eye);
+  const native = () => {
+    assert.equal(art.replaces(update().outdoor.flight.serviceCars[0].draw), false);
+    assert.equal(art.diagnostics().serviceCars, 0);
+    assert.equal(root.getObjectByName('Flight / service cars'), undefined);
+  };
+  native(); native();
+  assert.equal(loads.length, 1);
+  art.setQuality(false);
+  loads[0].resolve({ dispose: () => releases.push('stale') });
+  await new Promise(setImmediate);
+  native();
+  assert.deepEqual(loads.map(l => l.high), [true, false]);
+  loads[1].resolve({ begin() {}, place: () => 0, finish() { throw new Error('flush failed'); },
+    dispose: () => releases.push('broken') });
+  await new Promise(setImmediate);
+  native(); native();
+  assert.match(art.diagnostics().serviceError, /flush failed/);
+  assert.equal(loads.length, 2, 'a broken build must not be retried every frame');
+  art.setQuality(true);
+  native();
+  loads[2].reject(new Error('build failed'));
+  await new Promise(setImmediate);
+  native();
+  assert.match(art.diagnostics().serviceError, /build failed/);
+  art.setQuality(false);
+  native();
+  art.dispose(); art.dispose();
+  loads[3].resolve({ dispose: () => releases.push('retired') });
+  await new Promise(setImmediate);
+  assert.deepEqual(releases, ['stale', 'broken', 'retired']);
+  assert.equal(root.children.length, 0);
+  scene.dispose();
 });
 
 test('Seattle decoration remaps the actual car and each wheel by draw, not the shared mesh or ghost', () => {
